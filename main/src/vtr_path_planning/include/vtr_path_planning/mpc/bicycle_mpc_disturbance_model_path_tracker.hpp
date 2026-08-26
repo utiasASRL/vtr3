@@ -43,6 +43,12 @@ struct DisturbanceSample {
   int vertex_id;
   int trial_id;
 };
+
+struct GPHyperParams {
+  std::vector<double> length_scales;
+  double noise_variance;
+  double output_variance;
+};
 }
 
 class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
@@ -73,11 +79,7 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
 
 
 
-  struct GPHyperParams {
-    std::vector<double> length_scales;
-    double noise_variance;
-    double output_variance;
-  };
+
 
   BicycleMPCDisturbanceModelPathTracker(const Config::ConstPtr& config,
                  const RobotState::Ptr& robot_state,
@@ -110,6 +112,8 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
   DisturbanceSample parseDisturbanceSample(const std::string& line) const;
 
   void writeDisturbanceSample(const DisturbanceSample& sample);
+
+  void loadGPHyperparams(const std::string& path);
 
   int velocityBin(double v_cmd) const;
 

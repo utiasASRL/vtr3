@@ -5,10 +5,10 @@ from sklearn.gaussian_process.kernels import ConstantKernel, RBF, WhiteKernel
 from sklearn.preprocessing import StandardScaler
 import numpy as np
 import os
-import csv
 import argparse
 import pandas as pd
 from numpy import cos, sin, tan
+import json
 
 GP_INPUTS = ["x_k[0]", "x_k[1]", "x_k[2]", "v_k_m1[0]", "v_k_m1[1]", "u_k[0]", "u_k[1]", "u_k_m1[0]", "u_k_m1[1]"]
 OBSERVED_STATE = ["x_k_p1[0]", "x_k_p1[1]", "x_k_p1[2]"]
@@ -53,8 +53,7 @@ def fitAndGetParams(X, y):
          + WhiteKernel(noise_level=1e-2, noise_level_bounds=(1e-5, 1e1))
   model= gp.GaussianProcessRegressor(n_restarts_optimizer=args.num_restarts, kernel=kernel, normalize_y=False)
   scaler = StandardScaler()
-  X_scaled = scaler.fit_transform(X)
-  model.fit(X_scaled, y)
+  model.fit(X, y)
   kernel = model.kernel_
   
   product_term = kernel.k1      # ConstantKernel * RBF
@@ -67,23 +66,34 @@ def fitAndGetParams(X, y):
   length_scales = rbf_kernel.length_scale        # array of shape (p,) if ARD, scalar if isotropic
   sigma_n2 = noise_term.noise_level              # scalar, measurement noise variancekernel_
 
-  return {'LScale': length_scales, 'outVar' : sigma_f2, 'measVar': sigma_n2, 'scaleMu': scaler.mean_, 'scaleSig': scaler.scale_}
-  
-def writeModelParams(params, prefix):
-  headers = params.keys()
+  return  {
+        "length_scales": length_scales,
+        "sigma_f2": sigma_f2,
+        "sigma_n2": sigma_n2,
+  }
 
-  with open(prefix + "_model.csv", "w", newline="", encoding="utf-8") as file:
-    writer = csv.DictWriter(file, fieldnames=headers)
-    writer.writeheader()
-    writer.writerow(params)
+def paramsToDict(params):
+    return {
+        "length_scales": np.atleast_1d(params["length_scales"]).tolist(),
+        "sigma_f2":      float(params["sigma_f2"]),
+        "sigma_n2":      float(params["sigma_n2"]),
+    }
 
+import yaml
+
+def writeModelParams(params_by_dim, path):
+    out = {dim: paramsToDict(p) for dim, p in params_by_dim.items()}
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.dump(out, f)
 
 X, y = constructInputTargetsPairs(df)
 x_kernel_params = fitAndGetParams(X, y[:,0])
-writeModelParams(x_kernel_params, 'x')
 
 y_kernel_params = fitAndGetParams(X, y[:, 1])
-writeModelParams(y_kernel_params, 'y')
 
 yaw_kernel_params = fitAndGetParams(X, y[:,2])
-writeModelParams(yaw_kernel_params, 'yaw')
+
+writeModelParams(
+    {"x": x_kernel_params, "y": y_kernel_params, "yaw": yaw_kernel_params},
+    args.output_file,
+)

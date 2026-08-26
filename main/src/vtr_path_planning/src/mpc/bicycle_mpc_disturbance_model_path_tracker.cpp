@@ -22,6 +22,7 @@
 #include <tf2/convert.h>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <vtr_path_planning/cbit/utils.hpp>
+#include <yaml-cpp/yaml.h>
 
 namespace vtr::path_planning {
 
@@ -88,6 +89,40 @@ BicycleMPCDisturbanceModelPathTracker::BicycleMPCDisturbanceModelPathTracker(con
 
 BicycleMPCDisturbanceModelPathTracker::~BicycleMPCDisturbanceModelPathTracker() {}
 
+void BicycleMPCDisturbanceModelPathTracker::loadGPHyperparams(const std::string& path) {
+  YAML::Node root;
+  try {
+    root = YAML::LoadFile(path);
+  } catch (const YAML::Exception& e) {
+    CLOG(WARNING, "cbit.control") << "Failed to parse GP hyperparameter YAML: " << e.what();
+    return;
+  }
+
+  static const std::array<std::string, 3> kDimKeys = {"x", "y", "yaw"};
+
+  for (size_t dim = 0; dim < kDimKeys.size(); ++dim) {
+    const auto& key = kDimKeys[dim];
+    if (!root[key]) {
+      CLOG(WARNING, "cbit.control") << "GP hyperparameter file missing dimension: " << key;
+      continue;
+    }
+    try {
+      const auto& entry = root[key];
+      GPHyperParams params;
+      params.length_scales   = entry["length_scales"].as<std::vector<double>>();
+      params.output_variance = entry["sigma_f2"].as<double>();
+      params.noise_variance  = entry["sigma_n2"].as<double>();
+      gp_hyperparams_[dim] = std::move(params);
+    } catch (const YAML::Exception& e) {
+      CLOG(WARNING, "cbit.control")
+          << "Malformed entry for dimension '" << key << "' in GP hyperparameter file: " << e.what();
+    }
+  }
+
+  CLOG(INFO, "cbit.control") << "Loaded GP hyperparameters from " << path;
+}
+
+
 void BicycleMPCDisturbanceModelPathTracker::writeDisturbanceSample(const DisturbanceSample& sample) {
   // Write the disturbance sample to the CSV file
   csv_writer_ << sample.trial_id << ","
@@ -106,6 +141,8 @@ void BicycleMPCDisturbanceModelPathTracker::writeDisturbanceSample(const Disturb
               << sample.x_k_p1[2]
               << "\n";
 }
+
+
 
 void BicycleMPCDisturbanceModelPathTracker::loadDisturbanceSamples() {
   std::ifstream file(config_->csv_path);
