@@ -2,37 +2,24 @@ import sys
 sys.dont_write_bytecode = True
 import sklearn.gaussian_process as gp
 from sklearn.gaussian_process.kernels import ConstantKernel, RBF, WhiteKernel
-from sklearn.preprocessing import StandardScaler
 import numpy as np
 import os
 import argparse
 import pandas as pd
 from numpy import cos, sin, tan
-import json
+import yaml
 
 GP_INPUTS = ["x_k[0]", "x_k[1]", "x_k[2]", "v_k_m1[0]", "v_k_m1[1]", "u_k[0]", "u_k[1]", "u_k_m1[0]", "u_k_m1[1]"]
 OBSERVED_STATE = ["x_k_p1[0]", "x_k_p1[1]", "x_k_p1[2]"]
 
-parser = argparse.ArgumentParser(description="Fit a Gaussian Process model to disturbance data - one per dimensions (x, y, yaw)")
-parser.add_argument("--data_file", type=str, required=True, help="Path to the CSV file containing disturbance data")
-parser.add_argument("--num-restarts", type=int, default=0, help="Number of runs to perform to find optimal hyperparams")
-parser.add_argument("--eval", action='store_true', help="Whether to run evaluation and plotting for manual verification after fitting")
-args = parser.parse_args()
-
-
-df = pd.read_csv(args.data_file)
-print(df.columns)
-print(df.describe())
-
-# Default params taken for Hunter robot and associated MPC
-def kinematicModel(x, u, u_km1, alpha=[0.4, 0.9], L=0.65):
+def kinematicModel(x, u, u_km1, dt, alpha=[0.4, 0.9], L=0.65):
   weighted_v = alpha[0]*u_km1[0] + (1-alpha[0])*u[0]
   weighted_psi = alpha[1]*u_km1[1] + (1-alpha[1])*u[1]
   theta = x[2]
-  dx_kp1_bar = np.array([weighted_v*cos(theta), weighted_v*sin(theta), weighted_v/L * tan(weighted_psi)])
+  dx_kp1_bar = dt * np.array([weighted_v*cos(theta), weighted_v*sin(theta), weighted_v/L * tan(weighted_psi)])
   return  x + dx_kp1_bar
 
-def constructInputTargetsPairs(data):
+def constructInputTargetsPairs(data, dt):
   X = data[GP_INPUTS]
 
   # construct expected state from nominal model
@@ -40,7 +27,7 @@ def constructInputTargetsPairs(data):
   u_ks = data[['u_k[0]', 'u_k[1]']].values
   u_k_m1s = data[['u_k_m1[0]', 'u_k_m1[1]']].values
   x_nxt_bar = np.array([
-      kinematicModel(x, u_k, u_km1) for x, u_k, u_km1 in zip(x_ks, u_ks, u_k_m1s)
+      kinematicModel(x, u_k, u_km1, dt) for x, u_k, u_km1 in zip(x_ks, u_ks, u_k_m1s)
   ])
   x_nxt_true = data[OBSERVED_STATE].values
   y = x_nxt_true - x_nxt_bar     # shape (N, 3)
@@ -48,11 +35,10 @@ def constructInputTargetsPairs(data):
 
   return X, y
 
-def fitAndGetParams(X, y):
+def fitAndGetParams(X, y, num_restarts=0):
   kernel = ConstantKernel(1.0, (1e-3, 1e3)) * RBF(length_scale=np.ones(X.shape[1]), length_scale_bounds=(1e-2, 1e2)) \
          + WhiteKernel(noise_level=1e-2, noise_level_bounds=(1e-5, 1e1))
-  model= gp.GaussianProcessRegressor(n_restarts_optimizer=args.num_restarts, kernel=kernel, normalize_y=False)
-  scaler = StandardScaler()
+  model= gp.GaussianProcessRegressor(n_restarts_optimizer=num_restarts, kernel=kernel, normalize_y=False)
   model.fit(X, y)
   kernel = model.kernel_
   
@@ -79,21 +65,35 @@ def paramsToDict(params):
         "sigma_n2":      float(params["sigma_n2"]),
     }
 
-import yaml
-
 def writeModelParams(params_by_dim, path):
     out = {dim: paramsToDict(p) for dim, p in params_by_dim.items()}
     with open(path, "w", encoding="utf-8") as f:
         yaml.dump(out, f)
 
-X, y = constructInputTargetsPairs(df)
-x_kernel_params = fitAndGetParams(X, y[:,0])
+def fitAllDimensions(X, y, num_restarts=0):
+  return {
+      "x":   fitAndGetParams(X, y[:, 0], num_restarts=num_restarts),
+      "y":   fitAndGetParams(X, y[:, 1], num_restarts=num_restarts),
+      "yaw": fitAndGetParams(X, y[:, 2], num_restarts=num_restarts),
+  }
 
-y_kernel_params = fitAndGetParams(X, y[:, 1])
+def parse_args():
+  parser = argparse.ArgumentParser(description="Fit a Gaussian Process model to disturbance data - one per dimensions (x, y, yaw)")
+  parser.add_argument("--data_file", type=str, required=True, help="Path to the CSV file containing disturbance data")
+  parser.add_argument("--dt", type=float, required=True, help="Control period (s) the data was logged at, for the nominal model's discrete-time integration")
+  parser.add_argument("--num-restarts", type=int, default=0, help="Number of runs to perform to find optimal hyperparams")
+  parser.add_argument("--output-file", type=str, default="./gp_hyperparams.yaml")
+  parser.add_argument("--eval", action='store_true', help="Whether to run evaluation and plotting for manual verification after fitting")
+  return parser.parse_args()
 
-yaw_kernel_params = fitAndGetParams(X, y[:,2])
+if __name__ == '__main__':
+  args = parse_args()
 
-writeModelParams(
-    {"x": x_kernel_params, "y": y_kernel_params, "yaw": yaw_kernel_params},
-    args.output_file,
-)
+  df = pd.read_csv(args.data_file)
+  print(df.columns)
+  print(df.describe())
+
+  X, y = constructInputTargetsPairs(df, args.dt)
+  params_by_dim = fitAllDimensions(X, y, num_restarts=args.num_restarts)
+
+  writeModelParams(params_by_dim, args.output_file)

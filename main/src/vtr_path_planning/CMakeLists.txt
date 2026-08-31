@@ -58,6 +58,7 @@ add_custom_command(
          "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/unicycle_follower_mpc_solver.hpp"
          "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/bicycle_mpc_solver.hpp"
          "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/bicycle_follower_mpc_solver.hpp"
+         "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/bicycle_gp_mpc_solver.hpp"
   COMMAND ${PYTHON_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/export_mpc.py"
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/export_mpc.py"
@@ -65,6 +66,7 @@ add_custom_command(
           "${CMAKE_CURRENT_SOURCE_DIR}/scripts/unicycle_follower_solver.py"
           "${CMAKE_CURRENT_SOURCE_DIR}/scripts/bicycle_solver_pt.py"
           "${CMAKE_CURRENT_SOURCE_DIR}/scripts/bicycle_follower_solver_pt.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/scripts/bicycle_gp_dist_solver_pt.py"
 )
 
 add_custom_target(generate_headers ALL
@@ -72,9 +74,10 @@ add_custom_target(generate_headers ALL
           "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/unicycle_follower_mpc_solver.hpp"
           "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/bicycle_mpc_solver.hpp"
           "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/bicycle_follower_mpc_solver.hpp"
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/bicycle_gp_mpc_solver.hpp"
 )
 
-file(GLOB_RECURSE SRC src/mpc/*.cpp EXCLUDE src/mpc/generated/*)
+file(GLOB SRC src/mpc/*.cpp)
 add_library(${PROJECT_NAME}_mpc ${SRC})
 target_link_libraries(${PROJECT_NAME}_mpc ${PROJECT_NAME}_base)
 target_link_libraries(${PROJECT_NAME}_mpc casadi)
@@ -86,7 +89,13 @@ ament_target_dependencies(${PROJECT_NAME}_mpc
 
 
 file(GLOB_RECURSE GENERATED_MPC src/mpc/generated/*.cpp)
-set_source_files_properties(${GENERATED_MPC} PROPERTIES COMPILE_FLAGS "-w")
+# CasADi-codegen'd files are already "unrolled" (esp. under SX) -- -O3's
+# inlining/vectorization passes have little further ILP to extract but
+# scale badly (superlinearly) with function size, making these files the
+# dominant cost in a full rebuild. -O1 keeps reasonable runtime solve
+# performance while cutting compile time substantially; per CasADi's own
+# guidance for large generated files.
+set_source_files_properties(${GENERATED_MPC} PROPERTIES COMPILE_FLAGS "-w -O1")
 
 add_library(solve_unicycle_mpc SHARED src/mpc/generated/unicycle_mpc_solver.cpp)
 add_dependencies(solve_unicycle_mpc generate_headers)
@@ -103,6 +112,10 @@ target_link_libraries(solve_unicycle_follower_mpc casadi)
 add_library(solve_bicycle_follower_mpc SHARED src/mpc/generated/bicycle_follower_mpc_solver.cpp)
 add_dependencies(solve_bicycle_follower_mpc generate_headers)
 target_link_libraries(solve_bicycle_follower_mpc casadi)
+
+add_library(solve_bicycle_gp_mpc SHARED src/mpc/generated/bicycle_gp_mpc_solver.cpp)
+add_dependencies(solve_bicycle_gp_mpc generate_headers)
+target_link_libraries(solve_bicycle_gp_mpc casadi)
 
 find_package(matplotlib_cpp REQUIRED)
 include_directories(SYSTEM ${matplotlib_cpp_SOURCE_DIR})
