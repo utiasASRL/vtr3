@@ -86,11 +86,6 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
     static Ptr fromROS(const rclcpp::Node::SharedPtr& node,
                        const std::string& prefix = "path_planning.mpc");
   };
-
-
-
-
-
   BicycleMPCDisturbanceModelPathTracker(const Config::ConstPtr& config,
                  const RobotState::Ptr& robot_state,
                  const tactic::GraphBase::Ptr& graph,
@@ -101,7 +96,7 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
  protected:
  
   void loadMPCConfig(
-      CasadiBicycleMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel,
+      CasadiBicycleGpMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel,
                             const bool isReversing);
 
   virtual CasadiMPC::Config::Ptr getMPCConfig(Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel,
@@ -135,7 +130,7 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
   int failure_count = 0;
   int success_count = 0;
   Config::ConstPtr config_;
-  CasadiBicycleMPC solver_;
+  CasadiBicycleGpMPC solver_;
   // One hyperparam set for each dimension
   std::array<GPHyperParams, 3> gp_hyperparams_;
   std::vector<DisturbanceSample> disturbance_samples_;

@@ -405,14 +405,6 @@ std::map<std::string, casadi::DM> CasadiBicycleMPCFollower::solve(const CasadiMP
 }
 
 namespace {
-// C++ port of build_gp_block / build_zero_gp_block from
-// run_gp_bicycle_mpc.py. Appends the GP tail of P in the exact order
-// bicycle_gp_dist_solver_pt.py expects:
-//   A_local, valid_mask, alpha_x, ell_x, sf2_x, alpha_y, ell_y, sf2_y,
-//   alpha_yaw, ell_yaw, sf2_yaw
-// A_local/valid_mask are shared across all three dimensions (one local
-// GP training set trains x, y, and yaw), matching P's single
-// A_local_param/valid_mask_param -- NOT one set per dimension.
 casadi::DM build_gp_block(const CasadiBicycleGpMPC::Config& mpcConf) {
   using namespace casadi;
 
@@ -433,10 +425,6 @@ casadi::DM build_gp_block(const CasadiBicycleGpMPC::Config& mpcConf) {
   return block;
 }
 
-// All-zero GP block: valid_mask all zero makes k_star (and thus the GP
-// mean) zero regardless of alpha/A_local content, matching the Python
-// sim's build_zero_gp_block -- used when no local dataset is available
-// yet for the current vertex/velocity bin.
 casadi::DM build_zero_gp_block(int n_local, int input_size) {
   using namespace casadi;
 

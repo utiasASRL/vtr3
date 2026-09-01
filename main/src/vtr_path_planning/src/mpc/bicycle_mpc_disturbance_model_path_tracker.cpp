@@ -59,8 +59,8 @@ auto BicycleMPCDisturbanceModelPathTracker::Config::loadConfig(BicycleMPCDisturb
 auto BicycleMPCDisturbanceModelPathTracker::Config::fromROS(const rclcpp::Node::SharedPtr& node, const std::string& prefix) -> Ptr {
   auto config = std::make_shared<Config>();
 
-  auto base_config = std::static_pointer_cast<BicycleMPCPathTracker::Config>(config);
-  *base_config =  *BicycleMPCPathTracker::Config::fromROS(node, prefix);
+  auto base_config = std::static_pointer_cast<BicycleMPCDisturbanceModelPathTracker::Config>(config);
+  *base_config =  *BicycleMPCDisturbanceModelPathTracker::Config::fromROS(node, prefix);
   loadConfig(config, node, prefix);
 
   CLOG(INFO, "cbit.control") << "Loaded BicycleMPCDisturbanceModelPathTracker config from ROS parameters";
@@ -399,7 +399,7 @@ int BicycleMPCDisturbanceModelPathTracker::velocityBin(double v_cmd) const {
 
 
 void BicycleMPCDisturbanceModelPathTracker::loadMPCConfig(
-    CasadiBicycleMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel, const bool isReversing) {
+    CasadiBicycleGpMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel, const bool isReversing) {
   // Set the MPC parameters based on the configuration
   mpc_config->VF           = config_->forward_vel;
   mpc_config->vel_max(0)   = isReversing ? 0.0 : config_->max_lin_vel;
@@ -434,7 +434,7 @@ void BicycleMPCDisturbanceModelPathTracker::loadMPCConfig(
 }
 
 CasadiMPC::Config::Ptr BicycleMPCDisturbanceModelPathTracker::getMPCConfig(Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel, const bool isReversing) {
-  auto mpc_config = std::make_shared<CasadiBicycleMPC::Config>();
+  auto mpc_config = std::make_shared<CasadiBicycleGpMPC::Config>();
   loadMPCConfig(mpc_config, w_p_r_in_r, applied_vel, isReversing);
   return mpc_config;
 }
