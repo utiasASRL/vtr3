@@ -52,6 +52,18 @@ CurvatureInfo CurvatureInfo::fromTransform(const lgmath::se3::Transformation& T)
   return {coc, roc};
 }
 
+Eigen::Vector3d BicycleKinematicModel(const Eigen::VectorXd x_k, const Eigen::VectorXd u_k, const Eigen::VectorXd u_km1, const double dt, const double alpha_v, const double alpha_psi, const double L) {
+  double weighted_v = alpha_v * u_km1(0) + (1 - alpha_v) * u_k(0);
+  double weighted_psi = alpha_psi * u_km1(1) + (1-alpha_psi) * u_k(1);
+
+  auto dx_kp1_bar = dt * (weighted_v * cos(x_k(2)));
+  auto dy_kp1_bar = dt * (weighted_v * sin(x_k(2)));
+  auto dth_kp1_bar= dt * (weighted_v / L * tan(weighted_psi));
+  Eigen::Vector3d x_kp1(x_k(0) + dx_kp1_bar, x_k(1) + dy_kp1_bar, x_k(2) + dth_kp1_bar);
+  return x_kp1;
+}
+ 
+
 tactic::Direction findDirection(const lgmath::se3::Transformation& T_wr, const tactic::LocalizationChain::Ptr chain, const unsigned sid, const unsigned next_sid) {
     auto unit_vec = Eigen::Vector2d(cos(lgmath::so3::rot2vec(T_wr.C_ba())(2)),
                     sin(lgmath::so3::rot2vec(T_wr.C_ba())(2)) );

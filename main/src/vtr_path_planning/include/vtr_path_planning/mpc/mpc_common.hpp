@@ -65,6 +65,8 @@ lgmath::se3::Transformation interpolatePath(const lgmath::se3::Transformation& T
 std::pair<tactic::Direction, double> findRobotP(const lgmath::se3::Transformation& T_wr, const tactic::LocalizationChain::Ptr chain, bool force_no_extrapoltion = false);
 tactic::SegmentInfo findRobotSegmentInfo(const lgmath::se3::Transformation& T_wr, const tactic::LocalizationChain::Ptr chain);
 
+Eigen::Vector3d BicycleKinematicModel(const Eigen::VectorXd x_k, const Eigen::VectorXd u_k, const Eigen::VectorXd u_km1, const double dt, 
+    const double alpha_v, const double alpha_psi, const double L);
 
 template <typename T> int sgn(T val) {
     return (T(0) < val) - (val < T(0));

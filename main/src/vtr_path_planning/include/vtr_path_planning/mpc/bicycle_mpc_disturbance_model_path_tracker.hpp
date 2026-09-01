@@ -49,6 +49,12 @@ struct GPHyperParams {
   double noise_variance;
   double output_variance;
 };
+
+struct PrecomputedGPAlphas {
+  Eigen::MatrixXd A_local;      // (n x input_size)
+  Eigen::VectorXd valid_mask;   // (n)
+  std::array<Eigen::VectorXd, 3> alpha;  // one per dimension: x, y, yaw
+};
 }
 
 class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
@@ -66,6 +72,10 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
     int vertex_range = 3;
     int velocity_bin_range = 2;
     int n_gp_inputs = 350;
+
+    double dt = 0.25;
+    double alpha_v = 0.4;
+    double alpha_psi = 0.9;
 
     std::string gp_hyperparam_path = "";
 
@@ -115,6 +125,8 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
 
   void loadGPHyperparams(const std::string& path);
 
+  bool constructGPAlphas();
+
   int velocityBin(double v_cmd) const;
 
   // CSV to dump / read previous experiences from
@@ -135,10 +147,12 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
   }
   };
   std::unordered_map<BinKey, std::deque<DisturbanceSample>, BinKeyHash> bins_;
-  
 
-  void getLocalDataset(int vertex_id, double v_cmd,
+  std::unordered_map<BinKey, PrecomputedGPAlphas, BinKeyHash> gp_alpha_cache_;
+
+  bool getLocalDataset(int vertex_id, double v_cmd,
                         Eigen::MatrixXd& A_local,
+                        Eigen::VectorXd& valid_mask,
                         Eigen::MatrixXd& G_local) const;
 
   void recordDisturbanceSample(lgmath::se3::Transformation T_p_r_extp, Eigen::Matrix<double, 6, 1> w_p_r_in_r);

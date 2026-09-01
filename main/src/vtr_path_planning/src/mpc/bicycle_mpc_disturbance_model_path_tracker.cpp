@@ -24,6 +24,22 @@
 #include <vtr_path_planning/cbit/utils.hpp>
 #include <yaml-cpp/yaml.h>
 
+namespace{
+  Eigen::Vector3d arrayToV3(const std::array<double, 3>& arr){
+    return Eigen::Vector3d(arr[0], arr[1], arr[2]);
+  }
+  Eigen::VectorXd arrayToVX(const std::array<double, 2>& arr){
+    Eigen::VectorXd v(2);
+    v << arr[0], arr[1];
+    return v;
+  }
+  Eigen::VectorXd arrayToVX(const std::array<double, 3>& arr){
+    Eigen::VectorXd v(3);
+    v << arr[0], arr[1], arr[2];
+    return v;
+  }
+}
+
 namespace vtr::path_planning {
 
 // Configure the class as a ROS2 node, get configurations from the ros parameter server
@@ -84,6 +100,14 @@ BicycleMPCDisturbanceModelPathTracker::BicycleMPCDisturbanceModelPathTracker(con
       CLOG(INFO, "cbit.control") << "CSV file already has header, not writing header";
       csv_writer_.open(config->csv_path, std::ios::app);
       loadDisturbanceSamples();
+    }
+
+    loadGPHyperparams(config->gp_hyperparam_path);
+
+    if (!constructGPAlphas()) {
+      CLOG(WARNING, "cbit.control")
+          << "Failed to construct GP alphas (missing/invalid hyperparameters?) -- "
+          << "GP correction will be unavailable until this is resolved.";
     }
 }
 
@@ -175,8 +199,8 @@ void BicycleMPCDisturbanceModelPathTracker::loadDisturbanceSamples() {
 
     disturbance_samples_.push_back(sample);
 
-    // Populate bins with FIFO eviction, same as recordDisturbanceSample should do
-    BinKey key{sample.vertex_id, velocityBin(sample.u_k[0])};
+    // Populate bins with FIFO eviction
+    BinKey key{sample.vertex_id, velocityBin(sample.v_k_m1[0])};
     auto& bin = bins_[key];
     bin.push_back(sample);
     if (static_cast<int>(bin.size()) > config_->bin_size) {
@@ -226,11 +250,153 @@ DisturbanceSample BicycleMPCDisturbanceModelPathTracker::parseDisturbanceSample(
   return sample;
 }
 
+namespace {
+// Compute Alpha for GP computation in c++ for speedup
+Eigen::VectorXd computeGpAlpha(
+    const Eigen::MatrixXd& A_local,
+    const Eigen::VectorXd& g_local,
+    const Eigen::VectorXd& valid_mask,
+    const Eigen::VectorXd& length_scales,
+    double sigma_f2,
+    double sigma_n2) {
+
+  const int n = A_local.rows();
+
+  // A_ell = A_local ./ length_scales  (broadcast length_scales across rows)
+  Eigen::MatrixXd A_ell = A_local.array().rowwise() / length_scales.array().transpose();
+
+  // sq_norms(i) = ||A_ell.row(i)||^2
+  Eigen::VectorXd sq_norms = A_ell.rowwise().squaredNorm();
+
+  // pairwise squared distances: sq_norms_i + sq_norms_j - 2*A_ell_i . A_ell_j
+  Eigen::MatrixXd sqdist = sq_norms.replicate(1, n)
+                          + sq_norms.transpose().replicate(n, 1)
+                          - 2.0 * (A_ell * A_ell.transpose());
+
+  Eigen::MatrixXd K = sigma_f2 * (-0.5 * sqdist.array()).exp();
+
+  // mask out invalid rows/cols: K *= valid_mask * valid_mask^T
+  Eigen::MatrixXd mask_outer = valid_mask * valid_mask.transpose();
+  K = K.cwiseProduct(mask_outer);
+
+  // K += sigma_n2 * diag(valid_mask) + diag(1 - valid_mask)  (dummy 1s on invalid diagonal)
+  for (int i = 0; i < n; ++i) {
+    K(i, i) += sigma_n2 * valid_mask(i) + (1.0 - valid_mask(i));
+  }
+
+  Eigen::VectorXd g_masked = g_local.cwiseProduct(valid_mask);
+
+  // alpha = K^-1 * g_masked
+  return K.ldlt().solve(g_masked);
+}
+}  // namespace
+
+bool BicycleMPCDisturbanceModelPathTracker::getLocalDataset(
+    int vertex_id, double v_cmd,
+    Eigen::MatrixXd& A_local,
+    Eigen::VectorXd& valid_mask,
+    Eigen::MatrixXd& G_local) const {
+  const BinKey key{vertex_id, velocityBin(v_cmd)};
+  const auto it = bins_.find(key);
+  if (it == bins_.end() || it->second.empty()) {
+    return false;
+  }
+
+  const auto& bin = it->second;
+  const int n_gp_inputs = config_->n_gp_inputs;
+  const int n_have = static_cast<int>(bin.size());
+  const int n_take = std::min(n_have, n_gp_inputs);
+
+  A_local = Eigen::MatrixXd::Zero(n_gp_inputs, 9);  // GP_INPUTS: x_k(3), v_k_m1(2), u_k(2), u_k_m1(2)
+  G_local = Eigen::MatrixXd::Zero(n_gp_inputs, 3);   // columns: x, y, yaw disturbance
+  valid_mask = Eigen::VectorXd::Zero(n_gp_inputs);
+
+  auto sample_it = bin.rbegin();
+  for (int row = 0; row < n_take; ++row, ++sample_it) {
+    const auto& s = *sample_it;
+
+    A_local(row, 0) = s.x_k[0];
+    A_local(row, 1) = s.x_k[1];
+    A_local(row, 2) = s.x_k[2];
+    A_local(row, 3) = s.v_k_m1[0];
+    A_local(row, 4) = s.v_k_m1[1];
+    A_local(row, 5) = s.u_k[0];
+    A_local(row, 6) = s.u_k[1];
+    A_local(row, 7) = s.u_k_m1[0];
+    A_local(row, 8) = s.u_k_m1[1];
+
+    const Eigen::Vector3d x_k_p1_obs = arrayToV3(s.x_k_p1);
+    const Eigen::Vector3d x_k_p1_bar = BicycleKinematicModel(
+        arrayToVX(s.x_k), arrayToVX(s.u_k), arrayToVX(s.u_k_m1),
+        config_->dt, config_->alpha_v, config_->alpha_psi, config_->wheelbase);
+
+
+    G_local(row, 0) = x_k_p1_obs[0] - x_k_p1_bar[0];
+    G_local(row, 1) = x_k_p1_obs[1] - x_k_p1_bar[1];
+    G_local(row, 2) = x_k_p1_obs[2] - x_k_p1_bar[2];
+
+    valid_mask(row) = 1.0;
+  }
+
+  return true;
+}
+
+bool BicycleMPCDisturbanceModelPathTracker::constructGPAlphas() {
+  bool any_ok = false;
+
+  for (const auto& [key, bin] : bins_) {
+    if (bin.empty()) continue;
+    const int vertex_id = key.first;
+    const double v_repr = bin.back().v_k_m1[0];
+
+    Eigen::MatrixXd A_local, G_local;
+    Eigen::VectorXd valid_mask;
+    if (!getLocalDataset(vertex_id, v_repr, A_local, valid_mask, G_local)) {
+      continue;
+    }
+
+    PrecomputedGPAlphas entry;
+    entry.A_local = A_local;
+    entry.valid_mask = valid_mask;
+
+    static const std::array<std::string, 3> kDimKeys = {"x", "y", "yaw"};
+    bool dims_ok = true;
+    for (size_t dim = 0; dim < 3; ++dim) {
+      const auto& hp = gp_hyperparams_[dim];
+      if (hp.length_scales.empty()) {
+        CLOG(WARNING, "cbit.control")
+            << "Missing GP hyperparameters for dimension '" << kDimKeys[dim]
+            << "', skipping alpha construction for vertex " << vertex_id;
+        dims_ok = false;
+        break;
+      }
+      Eigen::VectorXd length_scales = Eigen::Map<const Eigen::VectorXd>(
+          hp.length_scales.data(), hp.length_scales.size());
+      const Eigen::VectorXd g_dim = G_local.col(dim);
+      entry.alpha[dim] = computeGpAlpha(
+          A_local, g_dim, valid_mask, length_scales,
+          hp.output_variance, hp.noise_variance);
+    }
+    if (!dims_ok) continue;
+
+    gp_alpha_cache_[key] = std::move(entry);
+    any_ok = true;
+  }
+
+  CLOG(INFO, "cbit.control")
+      << "Constructed GP alphas for " << gp_alpha_cache_.size()
+      << " (vertex_id, velocity_bin) pairs.";
+
+  return any_ok;
+}
+
 int BicycleMPCDisturbanceModelPathTracker::velocityBin(double v_cmd) const {
   // Calculate the bin index for the given commanded velocity
   int bin_index = static_cast<int>(std::floor(v_cmd / config_->bin_resolution));
   return bin_index;
 }
+
+
 
 void BicycleMPCDisturbanceModelPathTracker::loadMPCConfig(
     CasadiBicycleMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel, const bool isReversing) {
