@@ -59,8 +59,8 @@ auto BicycleMPCDisturbanceModelPathTracker::Config::loadConfig(BicycleMPCDisturb
 auto BicycleMPCDisturbanceModelPathTracker::Config::fromROS(const rclcpp::Node::SharedPtr& node, const std::string& prefix) -> Ptr {
   auto config = std::make_shared<Config>();
 
-  auto base_config = std::static_pointer_cast<BicycleMPCDisturbanceModelPathTracker::Config>(config);
-  *base_config =  *BicycleMPCDisturbanceModelPathTracker::Config::fromROS(node, prefix);
+  auto base_config = std::static_pointer_cast<BicycleMPCPathTracker::Config>(config);
+  *base_config =  *BicycleMPCTracker::Config::fromROS(node, prefix);
   loadConfig(config, node, prefix);
 
   CLOG(INFO, "cbit.control") << "Loaded BicycleMPCDisturbanceModelPathTracker config from ROS parameters";
@@ -444,8 +444,8 @@ void BicycleMPCDisturbanceModelPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
                          const double state_p,
                          RobotState& robot_state,
                          const tactic::Timestamp& t) {
-  auto mpc_config = std::static_pointer_cast<CasadiBicycleMPC::Config>(mpcConfig);
-  BaseReferenceAdjustmentMPCPathTracker::loadMPCPath(mpcConfig, T_w_p, T_p_r_extp, state_p, robot_state, t);
+  auto mpc_config = std::static_pointer_cast<CasadiBicycleGpMPC::Config>(mpcConfig);
+  BicycleMPCPathTracker::loadMPCPath(mpcConfig, T_w_p, T_p_r_extp, state_p, robot_state, t);
   auto& chain = robot_state.chain.ptr();
 
   const auto [stamp, w_p_r_in_r, T_p_r, tmp, T_w_v_odo, T_r_v_odo, curr_sid] =
