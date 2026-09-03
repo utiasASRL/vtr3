@@ -58,14 +58,15 @@ ELMBicycleMPCPathTracker::ELMBicycleMPCPathTracker(const Config::ConstPtr& confi
       CLOG(DEBUG, "cbit.control") << "Constructed ELM FF Bicycle tracker";
 
     if (!config->elm_model_path.empty()) {
+      CLOG(DEBUG, "cbit.control") << "Building model";
       error_predictor_ = std::make_shared<ELMErrorPredictor>(
-          base_config_->elm_model_path,
-	        base_config_->use_gpu);
+         config_->elm_model_path,
+	        config_->use_gpu);
+      CLOG(DEBUG, "cbit.control") << "Model constructed";
     }
     else{
       CLOG(WARNING, "cbit.control") << "ELM model path is empty. ELM error predictor will not be used.";
     }
-
 }
 
 ELMBicycleMPCPathTracker::~ELMBicycleMPCPathTracker() {}
