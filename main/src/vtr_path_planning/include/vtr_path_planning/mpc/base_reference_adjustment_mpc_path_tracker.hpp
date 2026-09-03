@@ -80,6 +80,11 @@ class BaseReferenceAdjustmentMPCPathTracker : public BaseMPCPathTracker {
     bool nn_invert_correction = false;
     bool apply_corrections = true;
     bool lateral_only_correction = true;
+    // Ablation flags
+    bool planar_ablation = false;
+    bool velocity_ablation = false;
+    bool pose_ablation = false;
+    int apply_n_corrections = 15;
     // Moving average filter alpha
     double nn_smoothing_alpha = 1.0;
 

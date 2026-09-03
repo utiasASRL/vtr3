@@ -42,6 +42,10 @@ public:
                                  bool use_gpu = false,
                                  bool invert_correction = false,
                                  bool lateral_only_correction = true,
+                                 bool planar_ablation = false,
+                                 bool velocity_ablation = false,
+                                 bool pose_ablation = false,
+                                 int apply_n_corrections = 15,
                                  NNTargetMode nn_target_mode = NNTargetMode::Trajectory,
                                  double smoothing_alpha = 1.0);
   ~NumericalErrorPredictorNetwork();
@@ -59,6 +63,10 @@ private:
 
   bool invert_correction_;
   bool lateral_only_correction_;
+  bool planar_ablation_;
+  bool velocity_ablation_;
+  bool pose_ablation_;
+  int apply_n_corrections_;
   NNTargetMode nn_target_mode_;
 
   // EMA smoothing of the per-horizon-step-index correction across cycles

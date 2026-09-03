@@ -74,6 +74,10 @@ auto BaseReferenceAdjustmentMPCPathTracker::Config::loadConfig(BaseReferenceAdju
       prefix + ".error_predictor.nn_smoothing_alpha", config->nn_smoothing_alpha);
   config->nn_target_mode = static_cast<NNTargetMode>(
       node->declare_parameter<int>(prefix + ".error_predictor.nn_target_mode", static_cast<int>(config->nn_target_mode)));
+  config->planar_ablation = node->declare_parameter<bool>(prefix + ".error_predictor.planar_ablation", config->planar_ablation);
+  config->velocity_ablation = node->declare_parameter<bool>(prefix + ".error_predictor.velocity_ablation", config->velocity_ablation);
+  config->pose_ablation = node->declare_parameter<bool>(prefix + ".error_predictor.pose_ablation", config->pose_ablation);
+  config->apply_n_corrections = node->declare_parameter<int>(prefix + ".error_predictor.apply_n_corrections", config->apply_n_corrections);
 }
 
 // Subclasses must implement their own Config::fromROS.
@@ -124,6 +128,10 @@ BaseReferenceAdjustmentMPCPathTracker::BaseReferenceAdjustmentMPCPathTracker(con
 	  base_config_->use_gpu,
           base_config_->nn_invert_correction,
           base_config_->lateral_only_correction,
+          base_config_->planar_ablation,
+          base_config_->velocity_ablation,
+          base_config_->pose_ablation,
+          base_config_->apply_n_corrections,
           base_config_->nn_target_mode,
           base_config_->nn_smoothing_alpha);
       CLOG(INFO, "cbit.control") << "Initialized numerical neural network for reference adjustment.";

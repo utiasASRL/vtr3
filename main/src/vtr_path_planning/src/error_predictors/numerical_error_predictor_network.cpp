@@ -42,6 +42,35 @@ struct NumericalErrorPredictorNetwork::Impl {
 
 namespace {
 
+torch::Tensor castPoseTo2D(const torch::Tensor pose, torch::Device device) {
+  // Keep only planar components
+  auto pose_2d = torch::zeros({1, 3}, torch::dtype(torch::kFloat32).device(device));
+  pose_2d[0][0] = pose[0][0];  // x
+  pose_2d[0][1] = pose[0][1];  // y
+  pose_2d[0][2] = pose[0][5];  // yaw
+  return pose_2d;
+}
+
+torch::Tensor castVelTo2D(const torch::Tensor vel, torch::Device device) {
+  // vel is (1,6) tensor: [vx, vy, vz, wx, wy, wz]
+  // We want to keep vx, vy and wz only
+  auto vel_2d = torch::zeros({1, 3}, torch::dtype(torch::kFloat32).device(device));
+  vel_2d[0][0] = vel[0][0];  // vx
+  vel_2d[0][1] = vel[0][1];  // vy
+  vel_2d[0][2] = vel[0][5];  // wz
+  return vel_2d;
+}
+
+torch::Tensor projectSE3ToSE2(const torch::Tensor T, torch::Device device) {
+  // T is (1,6) tensor: [tx, ty, tz, rx, ry, rz]
+  // We want to keep tx, ty and rz only
+  auto T_2d = torch::zeros({1, 3}, torch::dtype(torch::kFloat32).device(device));
+  T_2d[0][0] = T[0][0];  // tx
+  T_2d[0][1] = T[0][1];  // ty
+  T_2d[0][2] = T[0][5]; // rz
+  return T_2d;
+}
+
 // Rotate body-frame accel to world frame using the IMU orientation quaternion
 std::array<double, 3> accelToWorld(const ImuMsg& msg) {
   const double ax = msg.linear_acceleration.x;
@@ -110,11 +139,19 @@ NumericalErrorPredictorNetwork::NumericalErrorPredictorNetwork(
     bool use_gpu,
     bool invert_correction,
     bool lateral_only_correction,
+    bool planar_ablation,
+    bool velocity_ablation,
+    bool pose_ablation,
+    int apply_n_corrections,
     NNTargetMode nn_target_mode,
     double smoothing_alpha)
     : impl_(std::make_unique<Impl>()),
       invert_correction_(invert_correction),
       lateral_only_correction_(lateral_only_correction),
+      planar_ablation_(planar_ablation),
+      velocity_ablation_(velocity_ablation),
+      pose_ablation_(pose_ablation),
+      apply_n_corrections_(apply_n_corrections),
       nn_target_mode_(nn_target_mode),
       smoothing_alpha_(smoothing_alpha) {
   if (use_gpu) {
@@ -212,30 +249,14 @@ std::vector<std::array<double, 3>> NumericalErrorPredictorNetwork::predictError(
       << "NumericalErrorPredictorNetwork: cycle curr_time=" << static_cast<int64_t>(curr_time)
       << " stamp=" << static_cast<int64_t>(stamp) << " curr_sid=" << curr_sid;
 
-  if (input_snapshot) {
-    input_snapshot->sid = curr_sid;
-    input_snapshot->T_p_r = T_p_r;
-    input_snapshot->T_w_p = T_w_p;
-    input_snapshot->w_p_r_in_r = w_p_r_in_r;
-    input_snapshot->reference_poses_raw = reference_poses;
-
-    const double dt = static_cast<double>(curr_time - stamp) * 1e-9;
-    const Eigen::Matrix<double, 6, 1> xi_p_r_in_r(-dt * w_p_r_in_r);
-    input_snapshot->T_p_r_extp = T_p_r * lgmath::se3::Transformation(xi_p_r_in_r);
-    input_snapshot->lidar_stamp = stamp;
-    input_snapshot->extrap_wall_time = curr_time;
-  }
-
   torch::NoGradGuard no_grad;
 
   // Sequence input: (1, T, 6): reference poses from MPC in SE3
   const int64_t T = static_cast<int64_t>(reference_poses.size());
   std::vector<torch::Tensor> pose_vecs;
   pose_vecs.reserve(T);
-  if (input_snapshot) input_snapshot->sequence.reserve(T);
   for (const auto& pose : reference_poses) {
     pose_vecs.push_back(poseToVec(pose));
-    if (input_snapshot) input_snapshot->sequence.push_back(poseToVecArr(pose));
   }
   torch::Tensor sequence = torch::stack(pose_vecs, 0)
                                .unsqueeze(0)
@@ -258,10 +279,6 @@ std::vector<std::array<double, 3>> NumericalErrorPredictorNetwork::predictError(
                             .unsqueeze(0).to(impl_->device);  // (1,6)
   CLOG(DEBUG, "path_planning") << "NumericalErrorPredictorNetwork: loc_res_tensor = "
                               << loc_res_tensor;
-  if (input_snapshot) {
-    for (size_t i = 0; i < loc_res_arr.size(); ++i)
-      input_snapshot->loc_res[i] = static_cast<double>(loc_res_arr[i]);
-  }
 
   // Negate x vel
   const Eigen::Matrix<double, 6, 1> odom_vel = -w_p_r_in_r;
@@ -279,10 +296,6 @@ std::vector<std::array<double, 3>> NumericalErrorPredictorNetwork::predictError(
   auto odom_vel_tensor =
       torch::tensor(torch::ArrayRef<float>(odom_vel_arr.data(), odom_vel_arr.size()))
           .unsqueeze(0).to(impl_->device);  // (1,6)
-  if (input_snapshot) {
-    for (size_t i = 0; i < odom_vel_arr.size(); ++i)
-      input_snapshot->odom_vel[i] = static_cast<double>(odom_vel_arr[i]);
-  }
 
   const lgmath::se3::Transformation T_r_w = (T_w_p * T_p_r_extp).inverse();
   // Double check this as well
@@ -301,16 +314,31 @@ std::vector<std::array<double, 3>> NumericalErrorPredictorNetwork::predictError(
   }
   torch::Tensor grav_vec = gravityTensor(g_world, T_r_w, impl_->device).unsqueeze(0);  // (1,3)
   CLOG(DEBUG, "path_planning") << "NumericalErrorPredictorNetwork: grav_vec = " << grav_vec;
-  if (input_snapshot) {
-    const Eigen::Vector3d g_body = T_r_w.matrix().topLeftCorner<3,3>() * g_world;
-    input_snapshot->grav_vec = {g_body(0), g_body(1), g_body(2)};
-    input_snapshot->valid = true;
-  }
 
-  std::vector<torch::Tensor> vec_inputs_list{loc_res_tensor, odom_vel_tensor, grav_vec};
+  std::vector<torch::Tensor> vec_inputs_list{};
+  if (planar_ablation_){
+    loc_res_tensor = castPoseTo2D(loc_res_tensor, impl_->device);
+    odom_vel_tensor = castVelTo2D(odom_vel_tensor, impl_->device);
+    std::vector<torch::Tensor> sequence_2d_rows;
+    sequence_2d_rows.reserve(T);
+    for (int i = 0; i < T; ++i) {
+      sequence_2d_rows.push_back(projectSE3ToSE2(sequence[0][i].unsqueeze(0), impl_->device));
+    }
+    sequence = torch::stack(sequence_2d_rows, 1);  // (1, T, 3)
+  }
+  if (!pose_ablation_) {
+    vec_inputs_list.push_back(loc_res_tensor);
+  }
+  if (!velocity_ablation_) {
+    vec_inputs_list.push_back(odom_vel_tensor);
+  }
+  if (!planar_ablation_) {
+    vec_inputs_list.push_back(grav_vec);
+  }
+  
   torch::Tensor vector_inputs = torch::cat(vec_inputs_list, 1);  // (1,15)
   CLOG(DEBUG, "path_planning") << "NumericalErrorPredictorNetwork: vector_inputs "
-                              << "[loc_res(6), odom_vel(6), grav_vec(3)] = "
+                              << "[loc_res, odom_vel, grav_vec] = "
                               << vector_inputs;
   timer[1]->stop();
 
@@ -340,16 +368,11 @@ std::vector<std::array<double, 3>> NumericalErrorPredictorNetwork::predictError(
                          (static_cast<int64_t>(prev_corrections_.size()) >= n);
   std::vector<std::array<double, 3>> filtered(n);
 
-  if (input_snapshot) {
-    input_snapshot->raw_output.resize(n);
-    input_snapshot->final_output.resize(n);
-  }
 
-  for (int64_t i = 0; i < n; ++i) {
+  for (int64_t i = 0; i < apply_n_corrections_; ++i) {
     const double raw_dx   = static_cast<double>(data[i * 3 + 0]);
     const double raw_dy   = static_cast<double>(data[i * 3 + 1]);
     const double raw_dyaw = static_cast<double>(data[i * 3 + 2]);
-    if (input_snapshot) input_snapshot->raw_output[i] = {raw_dx, raw_dy, raw_dyaw};
 
     double dx = raw_dx, dy = raw_dy, dyaw = raw_dyaw;
     if (invert_correction_) {
@@ -366,7 +389,6 @@ std::vector<std::array<double, 3>> NumericalErrorPredictorNetwork::predictError(
     filtered[i] = {dx, dy, dyaw};
 
     corrections[i] = {dx, dy, dyaw};
-    if (input_snapshot) input_snapshot->final_output[i] = {dx, dy, dyaw};
 
     if (apply_correction) {
       reference_poses[i] = (nn_target_mode_ == NNTargetMode::SE2)
