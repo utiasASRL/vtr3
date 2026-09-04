@@ -64,6 +64,16 @@ class BicycleFeedbackLinearizedMPCController(BaseController):
     
         nearest_idx, delta_l, delta_h = self._nearest_index_and_errors(path_msg, rx, ry, robot_yaw)
         v = ref_vel
+
+        ref_pose = path_msg.poses[nearest_idx].pose
+        ref_x, ref_y = ref_pose.position.x, ref_pose.position.y
+        ref_yaw = yaw_from_quaternion(ref_pose.orientation)
+        print(
+            f"[fbl_mpc] ref=({ref_x:.3f}, {ref_y:.3f}, {np.degrees(ref_yaw):.1f}deg) "
+            f"cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
+            f"delta_l={delta_l:.3f} delta_h={np.degrees(delta_h):.1f}deg"
+        )
+
         self.update_z(delta_l, delta_h, v)
     
         dz_k = self._z - self._z_prev
