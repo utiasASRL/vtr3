@@ -23,7 +23,10 @@ def generate_launch_description():
         Node(
             package='vtr_standalone_controllers',
             namespace=LaunchConfiguration('namespace'),
-            executable='standalone_controller',
+            # CMakeLists.txt glob-installs each script under its own filename
+            # (ament_cmake, not ament_python -- setup.py's console_scripts
+            # entry point is not used to build this package).
+            executable='standalone_controller_node.py',
             name='standalone_controller',
             output='screen',
             parameters=[
