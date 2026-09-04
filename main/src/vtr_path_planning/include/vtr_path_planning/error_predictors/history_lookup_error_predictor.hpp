@@ -62,6 +62,7 @@ private:
   tactic::GraphBase::Ptr graph_;
   bool invert_correction_;
   bool lateral_only_correction_;
+  int iteration_count_ = 0;
 
   static constexpr char kAccumStreamName[] = "history_lookup_accumulated_error";
   static constexpr char kAccumStreamType[] =
@@ -69,6 +70,9 @@ private:
 
   std::optional<lgmath::se3::Transformation> lookupLastRepeatError(
       const tactic::VertexId& teach_vid) const;
+
+  std::vector<std::pair<int, lgmath::se3::Transformation>> lookupLastRepeatErrors(
+      const tactic::VertexId& teach_vid, int num_repeats) const;
 
   std::optional<std::pair<uint32_t, lgmath::se3::Transformation>>
   lookupResidualBeforeRun(const tactic::VertexId& teach_vid,

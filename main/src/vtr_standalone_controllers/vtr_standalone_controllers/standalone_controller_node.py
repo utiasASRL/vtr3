@@ -64,15 +64,18 @@ class StandaloneControllerNode(Node):
         'standalone_controller',
         automatically_declare_parameters_from_overrides=True)
 
-    self.declare_parameter('controller_type', 'passthrough')
-    self.declare_parameter('control_period_ms', 100)
+    # automatically_declare_parameters_from_overrides above already declared
+    # any of these that the params file provides -- only fill in defaults
+    # for the ones it didn't, to avoid ParameterAlreadyDeclaredException.
+    self._declare_if_needed('controller_type', 'passthrough')
+    self._declare_if_needed('control_period_ms', 100)
     # VTR publishes the MPC's rolled-out reference trajectory as a PoseArray
     # in the robot-local frame (vtr_path_planning's "local_mpc_ref_pose_array").
-    self.declare_parameter('path_topic', 'local_mpc_ref_pose_array')
-    self.declare_parameter('odometry_topic', 'odometry')
-    self.declare_parameter('command_topic', 'command')
+    self._declare_if_needed('path_topic', 'local_mpc_ref_pose_array')
+    self._declare_if_needed('odometry_topic', 'odometry')
+    self._declare_if_needed('command_topic', 'command')
     # VTR's MPC reference forward velocity (vtr_path_planning's "ref_vel").
-    self.declare_parameter('ref_vel_topic', 'ref_vel')
+    self._declare_if_needed('ref_vel_topic', 'ref_vel')
 
     controller_type = self.get_parameter('controller_type').value
     control_period_ms = self.get_parameter('control_period_ms').value
@@ -108,6 +111,10 @@ class StandaloneControllerNode(Node):
         f"Standalone controller '{controller_type}' started "
         f"(path: {path_topic}, odometry: {odometry_topic}, "
         f"command: {command_topic})")
+
+  def _declare_if_needed(self, name, default_value):
+    if not self.has_parameter(name):
+      self.declare_parameter(name, default_value)
 
   def _declare_and_get_controller_params(self) -> dict:
     """Collect controller-specific parameters from the 'controller_params' YAML map, e.g.:

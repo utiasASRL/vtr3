@@ -104,7 +104,6 @@ class ILCFeedbackLinearizationPathTracker
   std::unordered_map<unsigned, double> psi_feedback_mean_;
   std::vector<double> psi_feedback_samples_;
 
-
   // Keeping track of ff corrections
   std::unordered_map<unsigned, double> psi_ff_correction_;
   // Two validity check - existence of a ff, and whether it has been visited this repeat (should be updated)
@@ -117,8 +116,6 @@ class ILCFeedbackLinearizationPathTracker
 
   std::pair<double, double> calculateErrors(
       const unsigned sid, RobotState& robot_state);
-
-
   
   unsigned current_accum_vid_;
 

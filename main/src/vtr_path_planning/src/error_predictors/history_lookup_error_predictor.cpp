@@ -119,72 +119,6 @@ HistoryLookupErrorPredictor::lookupResidualBeforeRun(
   return std::nullopt;
 }
 
-std::optional<lgmath::se3::Transformation>
-HistoryLookupErrorPredictor::lookupAccumulatedError(
-    const tactic::VertexId& teach_vid, const tactic::Timestamp& write_time) {
-  if (!graph_ || !graph_->contains(teach_vid)) return std::nullopt;
-
-  using AccumMsg = vtr_path_planning_msgs::msg::AccumulatedTrackingError;
-  const auto vertex = graph_->at(teach_vid);
-  const auto records = vertex->retrieve<AccumMsg>(
-      kAccumStreamName, kAccumStreamType,
-      std::numeric_limits<storage::Timestamp>::min(),
-      std::numeric_limits<storage::Timestamp>::max());
-
-  // Latest stored running total (if any)
-  std::optional<uint32_t> total_run;
-  Correction total;
-  if (!records.empty()) {
-    // Get last error for accumulation
-    const auto& msg = records.back()->locked().get().getData();
-    total_run = msg.run_id;
-    total = {msg.dx, msg.dy, msg.dyaw};
-  }
-
-  // Lazily catch up: fold in the most recent repeat's residual that hasn't accumulated
-  const auto newer = lookupResidualBeforeRun(teach_vid, std::nullopt);
-  if (newer.has_value() &&
-      (!total_run.has_value() || newer->first > *total_run)) {
-    const auto& [run_id, residual_tf] = *newer;
-    const Correction residual = Correction::fromTransform(residual_tf);
-
-    bool contiguous = false;
-    if (total_run.has_value()) {
-      const auto prev = lookupResidualBeforeRun(teach_vid, run_id);
-      contiguous = prev.has_value() && prev->first == *total_run;
-    }
-    if (total_run.has_value() && !contiguous) {
-      CLOG(DEBUG, "path_planning")
-          << "HistoryLookupErrorPredictor: accumulation gap before run " << run_id
-          << " (stored total was for run " << *total_run
-          << "); resetting accumulated total to this repeat's residual.";
-    } else {
-      CLOG(DEBUG, "path_planning")
-          << "HistoryLookupErrorPredictor: caught up with newer residual before run "
-          << newer->first;
-    }
-    const Correction new_total = contiguous ? (total + residual) : residual;
-
-    auto msg = std::make_shared<AccumMsg>();
-    msg->run_id = run_id;
-    msg->timestamp = static_cast<int64_t>(write_time);
-    msg->dx = new_total.dx;
-    msg->dy = new_total.dy;
-    msg->dyaw = new_total.dyaw;
-
-    auto locked_msg = std::make_shared<storage::LockableMessage<AccumMsg>>(
-        msg, static_cast<storage::Timestamp>(write_time));
-
-    vertex->insert<AccumMsg>(kAccumStreamName, kAccumStreamType, locked_msg);
-
-    total = new_total;
-    total_run = run_id;
-  }
-
-  if (!total_run.has_value()) return std::nullopt;
-  return toTransform(total);
-}
-
 std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     const RobotState& robot_state,
     const tactic::Timestamp& curr_time,
@@ -199,7 +133,6 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
   const auto [stamp, w_p_r_in_r, T_p_r, T_w_p, T_w_v_odo, T_r_v_odo,
               curr_sid] = getChainInfo(*chain);
 
-  const bool accumulating = (mode_ == HistoryLookupMode::Accumulating);
 
   unsigned last_sid = curr_sid;
   for (size_t i = 0; i < reference_poses.size(); ++i) {
@@ -215,10 +148,8 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     const tactic::VertexId start_vid = chain->sequence()[segment.start_sid];
     const tactic::VertexId end_vid = chain->sequence()[segment.end_sid];
 
-    const auto err_start = accumulating ? lookupAccumulatedError(start_vid, curr_time)
-                                        : lookupLastRepeatError(start_vid);
-    const auto err_end = accumulating ? lookupAccumulatedError(end_vid, curr_time)
-                                      : lookupLastRepeatError(end_vid);
+    const auto err_start = lookupLastRepeatError(start_vid);
+    const auto err_end = lookupLastRepeatError(end_vid);
 
     std::optional<Correction> err;
     if (err_start.has_value() && err_end.has_value()) {
@@ -233,9 +164,7 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
 
     corrections[i] = {err->dx, err->dy, err->dyaw};
     if (apply_correction) {
-      reference_poses[i] = lateral_only_correction_
-          ? applyLateralPoseCorrection(reference_poses[i], err->dx, err->dy, err->dyaw)
-          : applyPoseCorrection(reference_poses[i], err->dx, err->dy, err->dyaw);
+      reference_poses[i] = applyPoseCorrection(reference_poses[i], err->dx, err->dy, err->dyaw);
     }
   }
   return corrections;
