@@ -22,7 +22,12 @@ from datetime import datetime
 
 
 def make_timing_log_path(base_dir="~/vtr_timing_logs"):
-    base_dir = os.path.expanduser(base_dir)
+    # Always resolve to an absolute path -- a relative base_dir (e.g.
+    # "./timing_logs/GP/") would otherwise land wherever the node's
+    # process happened to have as its working directory at launch time
+    # (e.g. VTRTEMP from a tmuxp session), which is not a predictable or
+    # discoverable location.
+    base_dir = os.path.abspath(os.path.expanduser(base_dir))
     os.makedirs(base_dir, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     return os.path.join(base_dir, f"timing_{timestamp}.csv")

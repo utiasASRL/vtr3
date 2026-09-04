@@ -63,8 +63,9 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     # ever relying on the fixed params loaded above or waiting for __del__.
     self._fit_gp_from_data()
 
-    timing_log_path = make_timing_log_path("./timing_logs/GP/")
+    timing_log_path = make_timing_log_path("~/vtr_timing_logs/GP/")
     self._timing_logger = self._timing = TimingLogger(timing_log_path)
+    self.logger.info(f"[gp_fbl_mpc] timing log: '{timing_log_path}'")
 
   def _load_gp_from_previous_run(self):
     if not self._gp_param_path or not os.path.exists(self._gp_param_path):
@@ -134,6 +135,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     self._data_rows = []
 
   def compute_command(self, path_msg, odometry_msg, ref_vel=1.0, sid=-1) -> Twist:
+    t_0 = time.perf_counter()
     command = Twist()
     if ref_vel < 0.1:
         return command
@@ -190,6 +192,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
     command.linear.x = v
     command.angular.z = psi_k
+    self._timing_logger.log("Solve", time.perf_counter() - t_0)
     return command
 
   def compute_y_k(self, q_k, delta_l_k, delta_h_k, u_prev_seq, v,

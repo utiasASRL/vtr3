@@ -30,8 +30,9 @@ class BicycleFeedbackLinearizedMPCController(BaseController):
         self._z = np.zeros(2)
         self._nu = np.zeros(self._N,)
         self._z_prev = np.zeros(2)
-        timing_log_path = make_timing_log_path("./timing_logs/FBL/")
+        timing_log_path = make_timing_log_path("~/vtr_timing_logs/FBL/")
         self._timing_logger = self._timing = TimingLogger(timing_log_path)
+        self.logger.info(f"[fbl_mpc] timing log: '{timing_log_path}'")
 
     def _build_reference_trajectory(self, path_msg, nearest_idx, v):
         path_poses = path_msg.poses
