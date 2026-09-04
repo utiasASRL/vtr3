@@ -18,10 +18,10 @@ windows:
     panes:
       - >
         ros2 launch vtr_navigation vtr_hunters.launch.py
-        base_params:=ouster_hunter_default.yaml
+        base_params:=ouster_hunter_feedback_linearization.yaml
         start_new_graph:=false
-        use_sim_time:=true
-        planner:="bicycle_mpc"
+        use_sim_time:=false
+        planner:="ilc_feedback_linearization"
         command_topic:=/$ROBOT_NAME/cmd_vel
         model_dir:=${VTRROOT}/models
         
