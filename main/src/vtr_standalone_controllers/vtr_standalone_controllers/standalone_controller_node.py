@@ -167,6 +167,11 @@ class StandaloneControllerNode(Node):
     self._latest_ref_vel = msg.data
 
   def _control_loop(self):
+    # Controllers other than passthrough assume both are already populated
+    # (e.g. they index into path_msg.poses / read odometry_msg.pose directly),
+    # so skip ticks until the first message on each has arrived.
+    if self._latest_path is None or self._latest_odometry is None:
+      return
     command = self._controller.compute_command(
         self._latest_path, self._latest_odometry,
         ref_vel=self._latest_ref_vel)
