@@ -32,6 +32,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/float64.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <vtr_path_planning_msgs/msg/path_info_for_external_navigation.hpp>
 #include <deque>
 #include <fstream>
@@ -45,6 +46,7 @@ using Transformation = lgmath::se3::Transformation;
 using ImuMsg = sensor_msgs::msg::Imu;
 using PathInfoMsg = vtr_path_planning_msgs::msg::PathInfoForExternalNavigation;
 using RefVelMsg = std_msgs::msg::Float64;
+using RobotPoseMsg = geometry_msgs::msg::PoseStamped;
 
 enum class ReferenceAdjustmentMode {
   None = 0,
@@ -121,6 +123,11 @@ class BaseReferenceAdjustmentMPCPathTracker : public BaseMPCPathTracker {
   rclcpp::Publisher<Command>::SharedPtr command_pub_;
   rclcpp::Publisher<PathInfoMsg>::SharedPtr path_info_pub_;
   rclcpp::Publisher<RefVelMsg>::SharedPtr ref_vel_pub_;
+  // Robot's own extrapolated pose in the same "path" (trunk-vertex) frame as
+  // local_mpc_ref_pose_array, so external consumers (e.g. standalone
+  // controllers) can compute lateral/heading error without needing to
+  // reconstruct a world/odom-frame path themselves.
+  rclcpp::Publisher<RobotPoseMsg>::SharedPtr robot_pose_in_path_frame_pub_;
 
   BaseErrorPredictor::Ptr error_predictor_ = nullptr;
 

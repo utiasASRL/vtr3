@@ -4,12 +4,14 @@
     control_period_ms: 100
     # Node is launched inside the {robot_name}/vtr namespace (see
     # online_ouster_hunter_standalone_ctrl.launch.yaml), so these resolve
-    # against the topics vtr_tactic/vtr_path_planning already publish there:
-    #   {robot_name}/vtr/odometry                 (vtr_tactic RvizTacticCallback)
-    #   {robot_name}/vtr/local_mpc_ref_pose_array  (BaseReferenceAdjustmentMPCPathTracker)
-    #   {robot_name}/vtr/ref_vel                   (BaseReferenceAdjustmentMPCPathTracker)
+    # against the topics vtr_path_planning already publishes there, both
+    # relative to the same trunk-vertex ("path") frame -- no separate
+    # odometry-frame composition needed:
+    #   {robot_name}/vtr/local_mpc_ref_pose_array   (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/robot_pose_in_path_frame   (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/ref_vel                    (BaseReferenceAdjustmentMPCPathTracker)
     path_topic: local_mpc_ref_pose_array
-    odometry_topic: odometry
+    robot_pose_topic: robot_pose_in_path_frame
     ref_vel_topic: ref_vel
     # Absolute: the robot's drive input lives outside the vtr namespace.
     # VTR's own command output must be disabled (vtr_hunters.launch.py

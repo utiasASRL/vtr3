@@ -104,6 +104,7 @@ BaseReferenceAdjustmentMPCPathTracker::BaseReferenceAdjustmentMPCPathTracker(con
 
   auto node = robot_state_->node.ptr();
   ref_vel_pub_ = node->create_publisher<RefVelMsg>("ref_vel", 10);
+  robot_pose_in_path_frame_pub_ = node->create_publisher<RobotPoseMsg>("robot_pose_in_path_frame", 10);
 
   if (config->reference_adjustment_mode == ReferenceAdjustmentMode::ImageNeuralNetwork) {
     if (!config->reference_adjustment_model_path.empty()) {
@@ -345,6 +346,16 @@ void BaseReferenceAdjustmentMPCPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
   vis_->publishLocalReferencePoses(original_local_poses, stamp);
   vis_->publishExtrapolatedRobotPose(
       T_p_r_extp, stamp, static_cast<tactic::Timestamp>(curr_time));
+
+  // T_p_r_extp is the robot's extrapolated pose in the same trunk-vertex
+  // ("path") frame that local_mpc_ref_pose_array's poses are expressed in
+  // (both are relative to T_w_p) -- publish it so consumers don't have to
+  // reconstruct that frame themselves from asynchronous odometry.
+  RobotPoseMsg robot_pose_msg;
+  robot_pose_msg.header.frame_id = "path";
+  robot_pose_msg.header.stamp = rclcpp::Time(stamp);
+  robot_pose_msg.pose = tf2::toMsg(Eigen::Affine3d(T_p_r_extp.matrix()));
+  robot_pose_in_path_frame_pub_->publish(robot_pose_msg);
 
   if (end_ind == 0)
     end_ind = 1;
