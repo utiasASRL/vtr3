@@ -25,6 +25,7 @@ find_package(vtr_path_planning_msgs REQUIRED)
 find_package(vtr_navigation_msgs REQUIRED)
 
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(vtr_torch REQUIRED)
 
 
@@ -83,6 +84,7 @@ ament_target_dependencies(${PROJECT_NAME}_mpc
   rclcpp tf2 tf2_ros tf2_eigen
   lgmath Python3 casadi
   vtr_path_planning_msgs vtr_navigation_msgs
+  std_msgs
 )
 
 

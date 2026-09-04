@@ -74,6 +74,7 @@ auto BaseReferenceAdjustmentMPCPathTracker::Config::loadConfig(BaseReferenceAdju
       prefix + ".error_predictor.nn_smoothing_alpha", config->nn_smoothing_alpha);
   config->nn_target_mode = static_cast<NNTargetMode>(
       node->declare_parameter<int>(prefix + ".error_predictor.nn_target_mode", static_cast<int>(config->nn_target_mode)));
+  // Ablations
   config->planar_ablation = node->declare_parameter<bool>(prefix + ".error_predictor.planar_ablation", config->planar_ablation);
   config->velocity_ablation = node->declare_parameter<bool>(prefix + ".error_predictor.velocity_ablation", config->velocity_ablation);
   config->pose_ablation = node->declare_parameter<bool>(prefix + ".error_predictor.pose_ablation", config->pose_ablation);
@@ -102,6 +103,8 @@ BaseReferenceAdjustmentMPCPathTracker::BaseReferenceAdjustmentMPCPathTracker(con
 
 
   auto node = robot_state_->node.ptr();
+  ref_vel_pub_ = node->create_publisher<RefVelMsg>("ref_vel", 10);
+
   if (config->reference_adjustment_mode == ReferenceAdjustmentMode::ImageNeuralNetwork) {
     if (!config->reference_adjustment_model_path.empty()) {
       error_predictor_ = std::make_shared<ImageErrorPredictorNetwork>(
@@ -125,7 +128,7 @@ BaseReferenceAdjustmentMPCPathTracker::BaseReferenceAdjustmentMPCPathTracker(con
           node,
           base_config_->imu_topic,
           base_config_->reference_adjustment_model_path,
-	  base_config_->use_gpu,
+	        base_config_->use_gpu,
           base_config_->nn_invert_correction,
           base_config_->lateral_only_correction,
           base_config_->planar_ablation,
@@ -243,6 +246,10 @@ void BaseReferenceAdjustmentMPCPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
     p_rollout.push_back(state_p + j * mpcConfig->VF * mpcConfig->DT);
   }
 
+  RefVelMsg ref_vel_msg;
+  ref_vel_msg.data = mpcConfig->VF;
+  ref_vel_pub_->publish(ref_vel_msg);
+
   mpcConfig->reference_poses.clear();
   auto referenceInfo = generateHomotopyReference(p_rollout, chain, T_w_p*T_p_r_extp);
   std::vector<lgmath::se3::Transformation> local_reference_poses;
@@ -271,7 +278,6 @@ void BaseReferenceAdjustmentMPCPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
         );
     ema_pred_time_ = ema_alpha_ * timer.count() + (1 - ema_alpha_) * ema_pred_time_;
     vis_->publishPredictedErrors(predicted_errors, stamp);
-    vis_->publishNNInputsOutputs(input_snapshot, stamp);
 
     mpcConfig->reference_poses.clear();
     std::vector<lgmath::se3::Transformation> corrected_world_poses;
@@ -289,18 +295,6 @@ void BaseReferenceAdjustmentMPCPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
 
       // Record robot pose every cycle for post-hoc interpolation.
       pose_log_.push_back({stamp_ns, T_w_r_now, T_w_r_extp});
-
-      // Record the exact live numeric inputs predictError() built this cycle.
-      if (input_snapshot.valid) {
-        input_log_.push_back({
-            stamp_ns,
-            curr_sid,
-            input_snapshot.loc_res,
-            input_snapshot.odom_vel,
-            input_snapshot.grav_vec,
-            input_snapshot.sequence,
-        });
-      }
 
       const int N = static_cast<int>(original_local_poses.size());
       for (int j = 0; j < N && j < static_cast<int>(predicted_errors.size()); ++j) {

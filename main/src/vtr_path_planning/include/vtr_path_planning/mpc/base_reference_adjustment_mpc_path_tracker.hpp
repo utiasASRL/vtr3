@@ -31,6 +31,7 @@
 #include <vtr_path_planning/mpc/base_mpc_path_tracker.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <std_msgs/msg/float64.hpp>
 #include <vtr_path_planning_msgs/msg/path_info_for_external_navigation.hpp>
 #include <deque>
 #include <fstream>
@@ -43,6 +44,7 @@ using ImageMsg = sensor_msgs::msg::Image;
 using Transformation = lgmath::se3::Transformation;
 using ImuMsg = sensor_msgs::msg::Imu;
 using PathInfoMsg = vtr_path_planning_msgs::msg::PathInfoForExternalNavigation;
+using RefVelMsg = std_msgs::msg::Float64;
 
 enum class ReferenceAdjustmentMode {
   None = 0,
@@ -118,6 +120,7 @@ class BaseReferenceAdjustmentMPCPathTracker : public BaseMPCPathTracker {
 
   rclcpp::Publisher<Command>::SharedPtr command_pub_;
   rclcpp::Publisher<PathInfoMsg>::SharedPtr path_info_pub_;
+  rclcpp::Publisher<RefVelMsg>::SharedPtr ref_vel_pub_;
 
   BaseErrorPredictor::Ptr error_predictor_ = nullptr;
 

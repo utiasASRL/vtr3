@@ -1,0 +1,17 @@
+/**:
+  ros__parameters:
+    controller_type: bicycle_fl_mpc
+    control_period_ms: 100
+    path_topic: local_mpc_ref_pose_array
+    odometry_topic: odometry
+    command_topic: command
+    ref_vel_topic: ref_vel
+
+    controller_params:
+      dt: 0.1
+      L: 0.65
+      N: 15
+      q_lat: 5.0
+      q_head: 3.0
+      r: 0.1
+      max_steering_angle: 0.46

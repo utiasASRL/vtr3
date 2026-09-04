@@ -1,0 +1,32 @@
+/**:
+  ros__parameters:
+    controller_type: gp_fl_mpc
+    control_period_ms: 100
+    # Node is launched inside the {robot_name}/vtr namespace (see
+    # online_ouster_hunter_standalone_ctrl.launch.yaml), so these resolve
+    # against the topics vtr_tactic/vtr_path_planning already publish there:
+    #   {robot_name}/vtr/odometry                 (vtr_tactic RvizTacticCallback)
+    #   {robot_name}/vtr/local_mpc_ref_pose_array  (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/ref_vel                   (BaseReferenceAdjustmentMPCPathTracker)
+    path_topic: local_mpc_ref_pose_array
+    odometry_topic: odometry
+    ref_vel_topic: ref_vel
+    # Absolute: the robot's drive input lives outside the vtr namespace.
+    # VTR's own command output must be disabled (vtr.launch.py
+    # disable_vtr_command:=true / vtr_hunters.launch.py command_topic to a
+    # dead topic) so this is the only thing writing to cmd_vel.
+    command_topic: /col_mustard/cmd_vel
+
+    controller_params:
+      dt: 0.1
+      L: 0.65
+      N: 15
+      q_lat: 1.0
+      q_head: 1.0
+      r: 1.0
+      max_steering_angle: 0.5235987755982988  # 30 deg, in radians
+
+      gp_param_path: /home/asrl/vtr_gp_fl_mpc/gp_hyperparams.yaml
+      gp_data_path: /home/asrl/vtr_gp_fl_mpc/gp_training_data.csv
+      gp_num_restarts: 0
+      disable_gp: false
