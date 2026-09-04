@@ -182,6 +182,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
     if self._z_km1m1 is not None:
         self._log_gp_training_row(self._z_km1m1, v_km1, nu_k, nu_km1, self._z)
+        self._log_gp_prediction_error(self._z_km1m1, v_km1, nu_k, nu_km1, self._z)
 
     psi_k = self.map_Nu_to_Psi(nu_k, v, delta_h)
     psi_k = np.clip(psi_k, -self._max_steering_angle, self._max_steering_angle)
@@ -258,6 +259,26 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     sq_dist = np.sum(diff ** 2, axis=1)
     k_star = sf2 * np.exp(-0.5 * sq_dist)
     return float(k_star @ alpha) + model._y_train_mean  # add back if normalize_y was used
+
+  def _log_gp_prediction_error(self, z_km1m1, v_km1, nu_k, nu_km1, z_km1):
+    """Compare the GP's own prediction for this exact transition (made with
+    a model fit before this cycle) against what was actually observed, so
+    prediction quality is visible live rather than only inferable after
+    the fact from the training CSV."""
+    z_nominal = self.F @ z_km1m1 + self.G.flatten() * nu_k
+    observed_residual = z_km1 - z_nominal
+
+    if self._gp_models is None:
+      self.logger.debug(
+          f"[gp_fbl_mpc] observed_residual={observed_residual} (no GP model yet -- "
+          f"nothing to compare against)")
+      return
+
+    predicted_residual = self.compute_gp_predicted_disturbance(z_km1m1, v_km1, nu_k, nu_km1)
+    prediction_error = observed_residual - predicted_residual
+    self.logger.debug(
+        f"[gp_fbl_mpc] GP prediction check: predicted_residual={predicted_residual} "
+        f"observed_residual={observed_residual} prediction_error={prediction_error}")
 
   def _log_gp_training_row(self, z_km1m1, v_km1, nu_k, nu_km1, z_km1):
     row = {
