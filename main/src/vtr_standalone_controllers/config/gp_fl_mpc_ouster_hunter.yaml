@@ -28,7 +28,7 @@
       r: 1.0
       max_steering_angle: 0.5235987755982988  # 30 deg, in radians
 
-      gp_param_path: /home/asrl/vtr_gp_fl_mpc/gp_hyperparams.yaml
-      gp_data_path: /home/asrl/vtr_gp_fl_mpc/gp_training_data.csv
+      gp_param_path: /home/indro/ASRL/vtr3/models/vtr_gp_fl_mpc/gp_hyperparams.yaml
+      gp_data_path: /home/indro/ASRL/vtr3/models/vtr_gp_fl_mpc/gp_training_data.csv
       gp_num_restarts: 0
       disable_gp: false
