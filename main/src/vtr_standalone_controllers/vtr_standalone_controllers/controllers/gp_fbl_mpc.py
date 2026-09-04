@@ -39,8 +39,8 @@ GP_DIM_NAMES = ["z_1", "z_2"]
 
 
 class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCController):
-  def __init__(self, params: dict):
-    super().__init__(params)
+  def __init__(self, params: dict, logger=None):
+    super().__init__(params, logger=logger)
     self._gp_models = None  # dict of dim -> fitted GaussianProcessRegressor, once available
     self._gp_param_path = params.get("gp_param_path", "")  # Path to GP model parameters (read on startup)
     self._data_path = params.get("gp_data_path", "")  # Path to GP training data log (written during operation)
@@ -50,17 +50,32 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     self._z_km1m1 = None  # z_km1 from the previous cycle, to pair with nu_k_m1 -> z_km1 as a training example
     self._data_rows = []  # buffered training rows, flushed to self._data_path in __del__
     self._z_prev_v = None
+    self._disable_gp = params.get("disable_gp", False)
+
+    self.logger.info(
+        f"[gp_fbl_mpc] init: gp_param_path='{self._gp_param_path}' "
+        f"gp_data_path='{self._data_path}' gp_num_restarts={self._num_restarts} "
+        f"disable_gp={self._disable_gp}")
 
     self._load_gp_from_previous_run()
+    # Re-initializing (node restart) should re-fit fresh hyperparameters
+    # from whatever training data has accumulated so far, rather than only
+    # ever relying on the fixed params loaded above or waiting for __del__.
+    self._fit_gp_from_data()
+
     timing_log_path = make_timing_log_path("./timing_logs/GP/")
     self._timing_logger = self._timing = TimingLogger(timing_log_path)
 
-    self._disable_gp = params.get("disable_gp", False)
-
   def _load_gp_from_previous_run(self):
     if not self._gp_param_path or not os.path.exists(self._gp_param_path):
+      self.logger.debug(
+          f"[gp_fbl_mpc] no previous GP params to load "
+          f"(gp_param_path='{self._gp_param_path}')")
       return
     if not self._data_path or not os.path.exists(self._data_path):
+      self.logger.debug(
+          f"[gp_fbl_mpc] no training data to load previous GP against "
+          f"(gp_data_path='{self._data_path}')")
       return
 
     with open(self._gp_param_path, "r", encoding="utf-8") as f:
@@ -68,14 +83,18 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
     df = pd.read_csv(self._data_path)
     if df.empty:
+      self.logger.debug("[gp_fbl_mpc] training data file is empty, skipping previous-GP load")
       return
 
-    X,  y = self._reconstruct_target(df) 
+    X,  y = self._reconstruct_target(df)
 
     for dim_idx, dim in enumerate(GP_DIM_NAMES):
       if dim not in params_by_dim:
         continue
       self._fit_fixed_model(X, y[:, dim_idx], dim, params_by_dim[dim])
+    self.logger.info(
+        f"[gp_fbl_mpc] loaded previous GP params for dims {list(params_by_dim.keys())} "
+        f"using {len(df)} rows from '{self._data_path}'")
 
   def _reconstruct_target(self, df):
     X = df[GP_INPUTS]
@@ -99,8 +118,20 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     self._gp_models[dim] = model
 
   def __del__(self):
+    self.logger.info("[gp_fbl_mpc] shutting down -- flushing training data and re-fitting GP")
     self._write_gp_training_data()
     self._fit_gp_from_data()
+
+  def on_stale(self):
+    """Called by the hosting node once inputs have been stale for its
+    long-staleness threshold (configured to 10s) -- flush whatever
+    training rows have buffered so far to disk rather than only ever
+    writing them on __del__, so a crash/kill doesn't lose them."""
+    self.logger.warning(
+        f"[gp_fbl_mpc] inputs stale -- flushing {len(self._data_rows)} "
+        f"buffered training rows to '{self._data_path}'")
+    self._write_gp_training_data()
+    self._data_rows = []
 
   def compute_command(self, path_msg, odometry_msg, ref_vel=1.0, sid=-1) -> Twist:
     command = Twist()
@@ -121,10 +152,11 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     ref_pose = path_msg.poses[nearest_idx].pose
     ref_x, ref_y = ref_pose.position.x, ref_pose.position.y
     ref_yaw = yaw_from_quaternion(ref_pose.orientation)
-    print(
+    self.logger.debug(
         f"[gp_fbl_mpc] ref=({ref_x:.3f}, {ref_y:.3f}, {np.degrees(ref_yaw):.1f}deg) "
         f"cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
-        f"delta_l={delta_l:.3f} delta_h={np.degrees(delta_h):.1f}deg"
+        f"delta_l={delta_l:.3f} delta_h={np.degrees(delta_h):.1f}deg "
+        f"gp_active={self._gp_models is not None}"
     )
 
     self.update_z(delta_l, delta_h, v)
@@ -141,6 +173,10 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     delta_nu_seq = self.compute_delta_u_k(self._nu, dz, y_k)
     u_full = delta_nu_seq + self._nu
     nu_k = u_full[0]
+
+    if self._gp_models is not None:
+        first_step_disturbance = self.compute_gp_predicted_disturbance(self._z, v_km1, nu_k, nu_km1)
+        self.logger.debug(f"[gp_fbl_mpc] first-step GP disturbance: {first_step_disturbance}")
 
     if self._z_km1m1 is not None:
         self._log_gp_training_row(self._z_km1m1, v_km1, nu_k, nu_km1, self._z)
@@ -221,7 +257,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     return float(k_star @ alpha) + model._y_train_mean  # add back if normalize_y was used
 
   def _log_gp_training_row(self, z_km1m1, v_km1, nu_k, nu_km1, z_km1):
-    self._data_rows.append({
+    row = {
         "z_km1[0]": z_km1m1[0],
         "z_km1[1]": z_km1m1[1],
         "v_k_m1": v_km1,
@@ -229,10 +265,16 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
         "nu_k_m1": nu_km1,
         "z_km1_p1[0]": z_km1[0],
         "z_km1_p1[1]": z_km1[1],
-    })
+    }
+    self._data_rows.append(row)
+    self.logger.debug(
+        f"[gp_fbl_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
 
   def _write_gp_training_data(self):
     if not self._data_rows or not self._data_path:
+      self.logger.debug(
+          f"[gp_fbl_mpc] nothing to write "
+          f"(pending_rows={len(self._data_rows)}, gp_data_path='{self._data_path}')")
       return
 
     write_header = not os.path.exists(self._data_path)
@@ -242,25 +284,33 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
       if write_header:
         writer.writeheader()
       writer.writerows(self._data_rows)
+    self.logger.info(
+        f"[gp_fbl_mpc] wrote {len(self._data_rows)} training rows to '{self._data_path}' "
+        f"(header={'written' if write_header else 'existing'})")
 
   def _fit_gp_from_data(self):
-    
     if not self._data_path or not os.path.exists(self._data_path):
+      self.logger.debug(
+          f"[gp_fbl_mpc] skipping GP fit -- no data file at '{self._data_path}'")
       return
     if self._disable_gp:
+      self.logger.debug("[gp_fbl_mpc] skipping GP fit -- disable_gp is set")
       return
 
     df = pd.read_csv(self._data_path)
+    self.logger.info(f"[gp_fbl_mpc] fitting GP on {len(df)} rows from '{self._data_path}'")
 
-    X, y = self._reconstruct_target(df) 
+    X, y = self._reconstruct_target(df)
 
     params_by_dim = {
         GP_DIM_NAMES[0]: self._fit_and_get_params(X, y[:, 0], GP_DIM_NAMES[0]),
         GP_DIM_NAMES[1]: self._fit_and_get_params(X, y[:, 1], GP_DIM_NAMES[1]),
     }
+    self.logger.info(f"[gp_fbl_mpc] fit complete: {params_by_dim}")
 
     if self._gp_param_path:
       self._write_gp_model_params(params_by_dim, self._gp_param_path)
+      self.logger.info(f"[gp_fbl_mpc] wrote GP hyperparameters to '{self._gp_param_path}'")
 
   def _fit_and_get_params(self, X, y, dim: str = ""):
     # Suppress only within this block

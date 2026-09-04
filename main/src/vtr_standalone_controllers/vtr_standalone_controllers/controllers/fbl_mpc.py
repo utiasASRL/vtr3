@@ -14,8 +14,8 @@ def yaw_from_quaternion(q):
 
 
 class BicycleFeedbackLinearizedMPCController(BaseController):
-    def __init__(self, params: dict):
-        super().__init__(params)
+    def __init__(self, params: dict, logger=None):
+        super().__init__(params, logger=logger)
         self._dt = params.get("dt", 0.1)  # Time step
         self._wheelbase = params.get("L", 2.0)    # Wheelbase length
         self._N = params.get("N", 15)     # Prediction horizon

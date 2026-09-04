@@ -90,6 +90,10 @@ class StandaloneControllerNode(Node):
     # Max age (wall-clock, since this node received the message) before
     # path/robot pose are considered stale and control is paused.
     self._declare_if_needed('max_input_age_s', 0.5)
+    # Longer staleness threshold that triggers controller.on_stale() (e.g.
+    # flushing buffered training data to disk) -- distinct from the short
+    # threshold above, which only zeroes the published command.
+    self._declare_if_needed('long_stale_threshold_s', 10.0)
 
     controller_type = self.get_parameter('controller_type').value
     control_period_ms = self.get_parameter('control_period_ms').value
@@ -98,6 +102,7 @@ class StandaloneControllerNode(Node):
     robot_pose_topic = self.get_parameter('robot_pose_topic').value
     command_topic = self.get_parameter('command_topic').value
     self._max_input_age_s = self.get_parameter('max_input_age_s').value
+    self._long_stale_threshold_s = self.get_parameter('long_stale_threshold_s').value
 
     if controller_type not in CONTROLLER_TYPES:
       raise ValueError(
@@ -107,13 +112,14 @@ class StandaloneControllerNode(Node):
     controller_params = self._declare_and_get_controller_params()
     self.get_logger().info(
         f"Constructing '{controller_type}' with controller_params: {controller_params}")
-    self._controller = CONTROLLER_TYPES[controller_type](controller_params)
+    self._controller = CONTROLLER_TYPES[controller_type](controller_params, logger=self.get_logger())
 
     self._latest_path = None
     self._latest_robot_pose = None
     self._latest_ref_vel = 1.0
     self._waiting_for_inputs_logged = False
     self._stale_logged = False
+    self._stale_onstale_fired = False
     # Wall-clock receive times (node clock), used for staleness checks --
     # independent of whether upstream publishers stamp their headers.
     self._path_received_time = None
@@ -210,11 +216,25 @@ class StandaloneControllerNode(Node):
             f"path age: {path_age_s:.3f}s, robot_pose age: {robot_pose_age_s:.3f}s. "
             "Publishing zero command until fresh messages arrive.")
         self._stale_logged = True
+
+      max_age_s = max(path_age_s, robot_pose_age_s)
+      if max_age_s > self._long_stale_threshold_s and not self._stale_onstale_fired:
+        self.get_logger().warning(
+            f"Inputs stale for over {self._long_stale_threshold_s}s "
+            f"(max age {max_age_s:.3f}s) -- notifying controller via on_stale().")
+        try:
+          self._controller.on_stale()
+        except Exception:
+          self.get_logger().error(
+              f"controller.on_stale() raised an exception:\n{traceback.format_exc()}")
+        self._stale_onstale_fired = True
+
       self._command_pub.publish(Twist())
       return
     if self._stale_logged:
       self.get_logger().info("Inputs are fresh again -- resuming control.")
       self._stale_logged = False
+      self._stale_onstale_fired = False
 
     try:
       command = self._controller.compute_command(

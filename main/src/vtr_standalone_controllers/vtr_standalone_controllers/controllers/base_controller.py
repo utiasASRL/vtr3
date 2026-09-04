@@ -44,6 +44,16 @@ class TimingLogger:
             csv.writer(f).writerow([time.time(), label, duration_s * 1000.0])
 
 
+class _PrintLogger:
+  """Fallback logger used when no ROS logger is supplied, e.g. in the
+  standalone sim harnesses under tests/scripts/."""
+
+  def debug(self, msg): print(f"[DEBUG] {msg}")
+  def info(self, msg): print(f"[INFO] {msg}")
+  def warning(self, msg): print(f"[WARN] {msg}")
+  def error(self, msg): print(f"[ERROR] {msg}")
+
+
 class BaseController:
   """Interface for a standalone controller's control law.
 
@@ -52,8 +62,9 @@ class BaseController:
   timers); the controller only turns the latest state into a command.
   """
 
-  def __init__(self, params: dict):
+  def __init__(self, params: dict, logger=None):
     self.params = params
+    self.logger = logger if logger is not None else _PrintLogger()
 
   def compute_command(self, path_msg, odometry_msg, ref_vel=1.0, sid=-1) -> Twist:
     """Compute a control command from the current path and odometry.
@@ -68,3 +79,10 @@ class BaseController:
       geometry_msgs/Twist command to publish.
     """
     raise NotImplementedError
+
+  def on_stale(self):
+    """Called by the hosting node when inputs have been stale for longer
+    than its long-staleness threshold (distinct from the short threshold
+    that zeroes the published command). Default: no-op; subclasses that
+    buffer state to flush (e.g. training data) should override this."""
+    pass
