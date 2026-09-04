@@ -248,7 +248,7 @@
         vertex_life_span: 5
         window_size: 3
     path_planning:
-      type: feedback_linearization
+      type: ilc_feedback_linearization
       control_period: 100 # ms
 
       speed_scheduler:
@@ -285,11 +285,11 @@
       # ILC params are inert while type is "feedback_linearization" above; kept populated
       # (gains at 0) so switching to type: ilc_feedback_linearization later is a one-line change.
       ilc:
-        learning_gain_lateral: 0.0
-        learning_gain_heading: 0.0
-        forgetting_factor: 1.0
-        feedforward_max: 0.2
-        lookahead_window: 2
+        learning_gain_lateral: 0.8
+        learning_gain_heading: 0.25
+        forgetting_factor: 0.95
+        feedforward_max: 0.5
+        lookahead_window: 4
 
       # Error predictor (set mode > 0 and model_path to enable)
       error_predictor:

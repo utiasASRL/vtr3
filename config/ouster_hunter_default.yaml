@@ -269,6 +269,10 @@
         wheelbase: 0.65
         recovery_steps: 15
         failure_threshold: 5
+        elm_ff:
+          p: 2.0
+          model_path: "/home/indro/ASRL/vtr3/models/elm/ELM_hilly.pt"
+
 
         # Tunable controller parameters(Currently only works for the Bicycle)
         forward:
@@ -287,14 +291,28 @@
           r2: 1.0
           racc1: 2.0
           racc2: 3.5
+      dist_model:
+        csv_path: "/home/indro/ASRL/vtr3/models/disturbance_ds.csv"
 
       # Error predictor (set mode > 0 and model_path to enable)
       error_predictor:
-        mode: 3             # 0=None, 1=NumericalNN, 2=ImageNN, 3=HistoryBased
-        model_path: "/home/asrl/ASRL/vtr3/models/numerical_model.pt"      # absolute path to exported .pt TorchScript model
+        mode: 0             # 0=None, 1=NumericalNN, 2=ImageNN, 3=HistoryBased
+        nn_target_mode: 2   # 0=Add/sub, 1=PTE only, 2=SE2
+        model_path: "/home/indro/ASRL/vtr3/models/se2_data_ablation/m2_mpath.pt"      # absolute path to exported .pt TorchScript model
+        #model_path: "/home/indro/ASRL/vtr3/models/kfolds/no_image/dome.pt"
         history_lookup_mode: 0 # 0=Last Repeat, 1=Accumulate Repeats, ... 
         sig_img_topic: /col_mustard/ouster/signal_image
         dpt_img_topic: /col_mustard/ouster/range_image
         imu_topic: /col_mustard/ouster/imu
         prediction_log_path: "/home/asrl/ASRL/vtr3/temp/prediction_log.csv"   # set to e.g. "/tmp/prediction_log.csv" to enable logging
         use_gpu: True
+        nn_invert_correction: False # True for nn_target_mode 0
+        apply_corrections: True
+        history_lookup_invert_correction: True
+        use_gpu: True
+        # Ablations
+        planar_ablation: False
+        velocity_ablation: False
+        pose_ablation: False
+        apply_n_corrections: 10
+
