@@ -20,6 +20,11 @@ def generate_launch_description():
             'params', default_value='base_controller.yaml',
             description='controller parameter file, relative to the '
                         'package config dir unless an absolute path is given'),
+        DeclareLaunchArgument(
+            'log_level', default_value='info',
+            description='rclpy logger severity for this node (debug/info/warn/error/fatal) -- '
+                        'the per-cycle controller diagnostics (ref/cur/errors, GP disturbance, '
+                        'training-row buffering) are logged at debug and are otherwise suppressed'),
         Node(
             package='vtr_standalone_controllers',
             namespace=LaunchConfiguration('namespace'),
@@ -29,6 +34,7 @@ def generate_launch_description():
             executable='standalone_controller_node.py',
             name='standalone_controller',
             output='screen',
+            arguments=['--ros-args', '--log-level', LaunchConfiguration('log_level')],
             parameters=[
                 PathJoinSubstitution([pkg_config_dir, LaunchConfiguration('params')]),
             ],

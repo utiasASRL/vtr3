@@ -29,6 +29,7 @@ windows:
         ros2 launch vtr_standalone_controllers standalone_controller.launch.py
         namespace:=$ROBOT_NAME/vtr
         params:=gp_fl_mpc_ouster_hunter.yaml
+        log_level:=debug
 
   - window_name: vtr_gui
     layout: main-horizontal
