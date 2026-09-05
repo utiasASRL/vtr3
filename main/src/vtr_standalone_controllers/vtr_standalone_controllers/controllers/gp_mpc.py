@@ -614,6 +614,15 @@ class GPMPCBicycleController(BaseController):
       yaml.dump(out, f)
 
   def _log_training_row(self, vertex_id, x_k, v_km1, u_k, u_km1, x_k_p1):
+    # Buffers into self._data_rows only -- NOT into _vertex_bins/_gp_block_cache.
+    # An earlier version also called _add_experience() here, live-updating
+    # the bins (and evicting that vertex's cache entry) on every single
+    # cycle; since the GP is only ever refit from the flushed CSV at
+    # _fit_gp_from_data() (init, on_stale, shutdown), that per-cycle bin
+    # update did nothing but pay _gp_block_cache's O(n_local^3) recompute
+    # cost every cycle for the vertex the robot happens to be at right now
+    # -- exactly the vertex whose cached block a warm cache would otherwise
+    # have served. Bins are rebuilt in bulk on the next refit instead.
     row = {
         "x_k[0]": x_k[0], "x_k[1]": x_k[1], "x_k[2]": x_k[2],
         "v_k_m1[0]": v_km1[0], "v_k_m1[1]": v_km1[1],
@@ -624,13 +633,6 @@ class GPMPCBicycleController(BaseController):
     }
     self._data_rows.append(row)
     self.logger.info(f"[gp_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
-
-    x_bar = nominal_kinematic_model(x_k, u_k, u_km1, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
-    g_hat = np.asarray(x_k_p1, dtype=float) - x_bar
-    g_hat[2] = np.arctan2(np.sin(g_hat[2]), np.cos(g_hat[2]))
-    a_k = np.concatenate([x_k, v_km1, u_k, u_km1])
-    vbin = velocity_bin(u_k[0], self._bin_resolution)
-    self._add_experience(vertex_id, vbin, a_k, g_hat)
 
   def _write_gp_training_data(self):
     if not self._data_rows or not self._data_path:

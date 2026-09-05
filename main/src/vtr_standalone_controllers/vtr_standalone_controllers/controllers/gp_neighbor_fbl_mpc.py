@@ -510,6 +510,16 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
     self.logger.info(f"[gp_neighbor_fbl_mpc] wrote GP performance metrics to '{self._metrics_path}': {out}")
 
   def _log_gp_training_row(self, vertex_id, z_km1m1, v_km1, nu_k, nu_km1, z_km1):
+    # Buffers into self._data_rows only -- NOT into _vertex_bins/_gp_block_cache.
+    # An earlier version also called _add_experience() here, live-updating
+    # the bins (and evicting that vertex's cache entry) on every single
+    # cycle; since the GP is only ever refit from the flushed CSV at
+    # _fit_gp_from_data() (init, shutdown), that per-cycle bin update did
+    # nothing but pay _gp_block_cache's O(n_local^3) recompute cost every
+    # cycle for the vertex the robot happens to be at right now -- exactly
+    # the vertex whose cached block a warm cache would otherwise have
+    # served (see gp_mpc.py's identical fix). Bins are rebuilt in bulk on
+    # the next refit instead.
     row = {
         "z_km1[0]": z_km1m1[0],
         "z_km1[1]": z_km1m1[1],
@@ -523,10 +533,6 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
     self._data_rows.append(row)
     self.logger.info(
         f"[gp_neighbor_fbl_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
-
-    g_hat = np.array([z_km1[0], z_km1[1]]) - (self.F @ z_km1m1 + self.G.flatten() * nu_k)
-    a_k = np.array([z_km1m1[0], z_km1m1[1], v_km1, nu_k, nu_km1])
-    self._add_experience(vertex_id, a_k, g_hat)
 
   def _write_gp_training_data(self):
     if not self._data_rows or not self._data_path:
