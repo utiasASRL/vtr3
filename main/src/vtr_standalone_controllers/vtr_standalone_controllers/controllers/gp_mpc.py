@@ -238,6 +238,14 @@ class GPMPCBicycleController(BaseController):
     self._gp_hyperparams = None
     # dict[vertex_id -> deque[(a_k, g_hat)]], each deque capped at c_bin.
     self._vertex_bins = {}
+    # dict[vertex_id -> gp_block], memoizing _precompute_gp_block's O(n_local^3)
+    # alpha solve. Valid ONLY while (2*c_vertex+1)*c_bin <= n_local -- i.e. the
+    # local window's nearest-n_local trim never actually discards a candidate,
+    # so the block is a pure function of vertex_id (+ _vertex_bins content),
+    # not of the per-cycle query_a used to rank candidates by distance. See
+    # _precompute_gp_block/_get_local_window. Cleared whenever _vertex_bins
+    # changes (_add_experience).
+    self._gp_block_cache = {}
     self._data_rows = []  # buffered training rows, flushed to self._data_path
 
     self._x_km1 = None      # x_k from the previous cycle, to pair with this cycle's observed x_k -> training example
@@ -257,6 +265,7 @@ class GPMPCBicycleController(BaseController):
 
     self._load_gp_from_previous_run()
     self._fit_gp_from_data()
+    self._warm_gp_block_cache()
 
     timing_log_path = make_timing_log_path("~/vtr_timing_logs/GP_MPC/")
     self._timing_logger = TimingLogger(timing_log_path)
@@ -268,6 +277,12 @@ class GPMPCBicycleController(BaseController):
     if vertex_id not in self._vertex_bins:
       self._vertex_bins[vertex_id] = deque(maxlen=self._c_bin)
     self._vertex_bins[vertex_id].append((a_k, g_hat))
+    # New data invalidates any cached gp_block whose pooled window could
+    # include this vertex -- i.e. every vertex within c_vertex of it, not
+    # just vertex_id itself (see _get_local_window's neighbor pooling). A
+    # blanket clear is simpler and cheap relative to the O(n_local^3) solves
+    # it protects against serving stale.
+    self._gp_block_cache.clear()
 
   def _get_local_window(self, vertex_id, query_a):
     pooled_a, pooled_g = [], []
@@ -291,26 +306,37 @@ class GPMPCBicycleController(BaseController):
     G_local = np.zeros((self._n_local, n_gp_dims))
     valid_mask = np.zeros(self._n_local)
 
+    # Whether every pooled candidate fit (no distance-based trim needed) --
+    # only then is the result independent of query_a, and thus safe to cache
+    # by vertex_id alone (see _precompute_gp_block / _gp_block_cache).
+    exact = len(pooled_a) <= self._n_local
+
     if pooled_a:
       pooled_a = np.array(pooled_a)
       pooled_g = np.array(pooled_g)
       n_take = min(len(pooled_a), self._n_local)
-      dists = np.linalg.norm(pooled_a - query_a, axis=1)
-      take_idx = np.argsort(dists)[:n_take]
+      if exact:
+        # Nothing to rank -- every pooled candidate is kept regardless of
+        # order, so this branch never touches query_a.
+        take_idx = np.arange(n_take)
+      elif query_a is None:
+        # query_a is None only from _warm_gp_block_cache's exact-only probe --
+        # the caller discards non-exact results, so this trim is never used;
+        # skip the distance ranking rather than crash on pooled_a - None.
+        take_idx = np.arange(n_take)
+      else:
+        dists = np.linalg.norm(pooled_a - query_a, axis=1)
+        take_idx = np.argsort(dists)[:n_take]
       A_local[:n_take] = pooled_a[take_idx]
       G_local[:n_take] = pooled_g[take_idx]
       valid_mask[:n_take] = 1.0
 
-    return A_local, valid_mask, G_local
+    return A_local, valid_mask, G_local, exact
 
-  def _precompute_gp_block(self, vertex_id, query_a):
-    if self._gp_hyperparams is None or self._disable_gp:
-      return None
-
-    A_local, valid_mask, G_local = self._get_local_window(vertex_id, query_a)
-    if not np.any(valid_mask):
-      return None
-
+  def _compute_gp_block(self, A_local, valid_mask, G_local):
+    """The O(n_local^3) alpha solve + batching setup, factored out of
+    _precompute_gp_block so it can be reused for both the cached
+    (vertex_id-only) and uncached (query_a-dependent trim) paths."""
     n_dims = len(GP_DIM_NAMES)
     length_scales_stack = np.zeros((n_dims, N_GP_INPUTS))
     sigma_f2_stack = np.zeros(n_dims)
@@ -337,6 +363,44 @@ class GPMPCBicycleController(BaseController):
         "A_ell_stack": A_ell_stack,
         "sq_norms_stack": sq_norms_stack,
     }
+
+  def _precompute_gp_block(self, vertex_id, query_a):
+    if self._gp_hyperparams is None or self._disable_gp:
+      return None
+
+    cached = self._gp_block_cache.get(vertex_id)
+    if cached is not None:
+      return cached
+
+    A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id, query_a)
+    if not np.any(valid_mask):
+      return None
+
+    block = self._compute_gp_block(A_local, valid_mask, G_local)
+    # Only cache when the window wasn't distance-trimmed against query_a --
+    # otherwise this result is specific to this cycle's query and would be
+    # wrong to reuse for a different query_a next cycle (see _get_local_window).
+    if exact:
+      self._gp_block_cache[vertex_id] = block
+    return block
+
+  def _warm_gp_block_cache(self):
+    """Precompute gp_blocks for every known vertex_id at init/refit time,
+    rather than paying the O(n_local^3) alpha solve on the first
+    compute_command call for each vertex during operation. Only populates
+    vertices whose pooled window is exact (see _get_local_window/
+    _gp_block_cache) -- the rest fall back to being computed on demand."""
+    if self._gp_hyperparams is None or self._disable_gp:
+      return
+    n_cached = 0
+    for vertex_id in list(self._vertex_bins.keys()):
+      A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id, query_a=None)
+      if not exact or not np.any(valid_mask):
+        continue
+      self._gp_block_cache[vertex_id] = self._compute_gp_block(A_local, valid_mask, G_local)
+      n_cached += 1
+    self.logger.info(
+        f"[gp_mpc] warmed gp_block cache for {n_cached}/{len(self._vertex_bins)} known vertices")
 
   def compute_gp_predicted_disturbance(self, gp_block, query_a):
     if gp_block is None:
