@@ -31,15 +31,28 @@ port (bicycle_gp_dist_solver_pt.py) and C++ port
   - GP: a local/sparse GP (nearest-n_local-points, masked kernel + a
     precomputed alpha = K^-1 g, same trick as bicycle_gp_dist_solver_pt.py)
     rather than a full GP over all data -- necessary for real-time solves.
-  - Binning: experiences are binned strictly by trunk vertex ID (sid), NOT
-    also by commanded-velocity bin as the paper and the (dead, unbuilt) C++
-    tracker do -- disturbance is expected to be similar across repeats of
-    the same vertex regardless of velocity, for this application.
+  - Binning: experiences are binned by (trunk vertex ID, commanded-velocity
+    bin), matching the ICRA 2014 paper's Section V-C ("experiences were
+    binned at each path vertex by commanded velocity ... drawn from the
+    bins at nearby path vertices based on commanded velocity") -- an earlier
+    version of this file binned by vertex only, but that let a GP fit on
+    e.g. steady ~0.9 m/s data get queried during a 1.0-1.5 m/s regime at the
+    same vertex, producing large, sign-swinging extrapolated corrections the
+    MPC then trusted (observed in practice: aggressive path-departure late
+    in a run once commanded speed diverged from the training regime).
   - Neighbor search: per the IJRR 2016 paper's Section 4.2/5.2, when the
-    current vertex's own bin doesn't have n_local samples yet, the local
-    window is filled from a fixed +/-5-vertex neighborhood (c_vertex=5, an
-    11-vertex window) rather than a global pool or a strictly-per-vertex
-    (uncorrected-until-populated) policy.
+    current (vertex, velocity-bin)'s own bin doesn't have n_local samples
+    yet, the local window is filled from a fixed +/-5-vertex neighborhood
+    (c_vertex=5, an 11-vertex window) AT THE SAME velocity bin, rather than
+    a global pool, a strictly-per-vertex (uncorrected-until-populated)
+    policy, or mixing across velocity bins (which is the failure mode above).
+    This also reproduces the ICRA 2014 paper's Fig. 13/14 zero-disturbance
+    behavior for an out-of-distribution query "for free": if no (vertex,
+    vbin) within the neighborhood has any data, valid_mask is all-zero and
+    the disturbance is definitionally zero -- no separate confidence/variance
+    mechanism is used for this (the paper explicitly does not use GP
+    variance either: "we do not make use of the variance information in our
+    controller", Section IV-B).
   - Hyperparameters (length scales, sigma_f2, sigma_n2) are fit ONCE
     globally across all accumulated data, matching fit_disturbance_gp.py --
     only the training *data* used to build each query's local window/alpha
@@ -71,6 +84,14 @@ GP_INPUTS = ["x_k[0]", "x_k[1]", "x_k[2]", "v_k_m1[0]", "v_k_m1[1]",
 OBSERVED_STATE = ["x_k_p1[0]", "x_k_p1[1]", "x_k_p1[2]"]
 GP_DIM_NAMES = ["x", "y", "yaw"]
 N_GP_INPUTS = len(GP_INPUTS)
+
+
+def velocity_bin(v_cmd, bin_resolution):
+  """Matches bicycle_mpc_disturbance_model_path_tracker.cpp's velocityBin:
+  floor(v_cmd / bin_resolution), an integer bin index for commanded linear
+  velocity. Same resolution/floor semantics kept for parity with that
+  reference implementation and the ICRA 2014 paper's binning scheme."""
+  return int(np.floor(v_cmd / bin_resolution))
 
 
 def nominal_kinematic_model(x, u, u_km1, dt, alpha_v=0.4, alpha_psi=0.9, L=0.65):
@@ -223,10 +244,13 @@ class GPMPCBicycleController(BaseController):
     )))
     self._max_nfev = params.get("max_nfev", 50)
 
-    # Local-GP-window / vertex-binning parameters (see module docstring).
+    # Local-GP-window / (vertex, velocity)-binning parameters (see module docstring).
     self._n_local = params.get("n_local", 50)
     self._c_vertex = params.get("c_vertex", 5)   # +-vertices searched when a bin is sparse
-    self._c_bin = params.get("c_bin", 4)         # max experiences kept per vertex bin (FIFO)
+    self._c_bin = params.get("c_bin", 4)         # max experiences kept per (vertex, vbin) bin (FIFO)
+    # Commanded-velocity bin width [m/s] for the binning key -- see velocity_bin().
+    # Matches bicycle_mpc_disturbance_model_path_tracker.cpp's dist_model.bin_resolution.
+    self._bin_resolution = params.get("bin_resolution", 0.1)
 
     self._gp_param_path = params.get("gp_param_path", "")
     self._data_path = params.get("gp_data_path", "")
@@ -234,18 +258,20 @@ class GPMPCBicycleController(BaseController):
     self._disable_gp = params.get("disable_gp", False)
 
     # dict[dim -> {"length_scales", "sigma_f2", "sigma_n2"}], shared across
-    # all vertices -- only the training data pooled per query is vertex-specific.
+    # all (vertex, vbin) bins -- only the training data pooled per query is
+    # (vertex, vbin)-specific.
     self._gp_hyperparams = None
-    # dict[vertex_id -> deque[(a_k, g_hat)]], each deque capped at c_bin.
+    # dict[(vertex_id, velocity_bin) -> deque[(a_k, g_hat)]], each deque capped at c_bin.
     self._vertex_bins = {}
-    # dict[vertex_id -> gp_block], memoizing _precompute_gp_block's O(n_local^3)
-    # alpha solve. Valid ONLY while (2*c_vertex+1)*c_bin <= n_local -- i.e. the
-    # local window's nearest-n_local trim never actually discards a candidate,
-    # so the block is a pure function of vertex_id (+ _vertex_bins content),
-    # not of the per-cycle query_a used to rank candidates by distance. See
-    # _precompute_gp_block/_get_local_window. Entries within c_vertex of a
-    # vertex that gets new data are evicted precisely in _add_experience (NOT
-    # a blanket clear -- _add_experience runs every compute_command cycle via
+    # dict[(vertex_id, velocity_bin) -> gp_block], memoizing _precompute_gp_block's
+    # O(n_local^3) alpha solve. Valid ONLY while (2*c_vertex+1)*c_bin <= n_local
+    # -- i.e. the local window's nearest-n_local trim never actually discards a
+    # candidate, so the block is a pure function of the (vertex, vbin) key (+
+    # _vertex_bins content), not of the per-cycle query_a used to rank
+    # candidates by distance. See _precompute_gp_block/_get_local_window.
+    # Entries within c_vertex of a vertex that gets new data (at that same
+    # velocity bin) are evicted precisely in _add_experience (NOT a blanket
+    # clear -- _add_experience runs every compute_command cycle via
     # _log_training_row, so clearing everything here would defeat this cache).
     self._gp_block_cache = {}
     self._data_rows = []  # buffered training rows, flushed to self._data_path
@@ -263,7 +289,8 @@ class GPMPCBicycleController(BaseController):
     self.logger.info(
         f"[gp_mpc] init: gp_param_path='{self._gp_param_path}' "
         f"gp_data_path='{self._data_path}' n_local={self._n_local} "
-        f"c_vertex={self._c_vertex} c_bin={self._c_bin} disable_gp={self._disable_gp}")
+        f"c_vertex={self._c_vertex} c_bin={self._c_bin} bin_resolution={self._bin_resolution} "
+        f"disable_gp={self._disable_gp}")
 
     self._load_gp_from_previous_run()
     self._fit_gp_from_data()
@@ -273,27 +300,29 @@ class GPMPCBicycleController(BaseController):
     self._timing_logger = TimingLogger(timing_log_path)
     self.logger.info(f"[gp_mpc] timing log: '{timing_log_path}'")
 
-  # GP data management: per-vertex bins, local window assembly, fitting
+  # GP data management: (vertex, velocity)-bins, local window assembly, fitting
 
-  def _add_experience(self, vertex_id, a_k, g_hat):
-    if vertex_id not in self._vertex_bins:
-      self._vertex_bins[vertex_id] = deque(maxlen=self._c_bin)
-    self._vertex_bins[vertex_id].append((a_k, g_hat))
+  def _add_experience(self, vertex_id, vbin, a_k, g_hat):
+    key = (vertex_id, vbin)
+    if key not in self._vertex_bins:
+      self._vertex_bins[key] = deque(maxlen=self._c_bin)
+    self._vertex_bins[key].append((a_k, g_hat))
     # New data invalidates any cached gp_block whose pooled window could
-    # include this vertex -- i.e. every cached vertex within c_vertex of it,
-    # not just vertex_id itself (see _get_local_window's neighbor pooling).
-    # Precise (not a blanket clear): _log_training_row calls this every
-    # compute_command cycle, so clearing the whole cache here would defeat
-    # _warm_gp_block_cache/_gp_block_cache entirely -- almost every vertex
+    # include this (vertex, vbin) -- i.e. every cached vertex within
+    # c_vertex of it AT THIS SAME vbin, not just this exact key (see
+    # _get_local_window's same-velocity-bin neighbor pooling). Precise (not
+    # a blanket clear): _log_training_row calls this every compute_command
+    # cycle, so clearing the whole cache here would defeat
+    # _warm_gp_block_cache/_gp_block_cache entirely -- almost every entry
     # would miss on almost every cycle regardless of which one moved.
     for vid in range(vertex_id - self._c_vertex, vertex_id + self._c_vertex + 1):
-      self._gp_block_cache.pop(vid, None)
+      self._gp_block_cache.pop((vid, vbin), None)
 
-  def _get_local_window(self, vertex_id, query_a):
+  def _get_local_window(self, vertex_id, vbin, query_a):
     pooled_a, pooled_g = [], []
 
     def pool_vertex(vid):
-      bin_ = self._vertex_bins.get(vid)
+      bin_ = self._vertex_bins.get((vid, vbin))
       if bin_:
         for a, g in bin_:
           pooled_a.append(a)
@@ -313,7 +342,7 @@ class GPMPCBicycleController(BaseController):
 
     # Whether every pooled candidate fit (no distance-based trim needed) --
     # only then is the result independent of query_a, and thus safe to cache
-    # by vertex_id alone (see _precompute_gp_block / _gp_block_cache).
+    # by (vertex_id, vbin) alone (see _precompute_gp_block / _gp_block_cache).
     exact = len(pooled_a) <= self._n_local
 
     if pooled_a:
@@ -369,15 +398,16 @@ class GPMPCBicycleController(BaseController):
         "sq_norms_stack": sq_norms_stack,
     }
 
-  def _precompute_gp_block(self, vertex_id, query_a):
+  def _precompute_gp_block(self, vertex_id, vbin, query_a):
     if self._gp_hyperparams is None or self._disable_gp:
       return None
 
-    cached = self._gp_block_cache.get(vertex_id)
+    key = (vertex_id, vbin)
+    cached = self._gp_block_cache.get(key)
     if cached is not None:
       return cached
 
-    A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id, query_a)
+    A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id, vbin, query_a)
     if not np.any(valid_mask):
       return None
 
@@ -386,26 +416,26 @@ class GPMPCBicycleController(BaseController):
     # otherwise this result is specific to this cycle's query and would be
     # wrong to reuse for a different query_a next cycle (see _get_local_window).
     if exact:
-      self._gp_block_cache[vertex_id] = block
+      self._gp_block_cache[key] = block
     return block
 
   def _warm_gp_block_cache(self):
-    """Precompute gp_blocks for every known vertex_id at init/refit time,
-    rather than paying the O(n_local^3) alpha solve on the first
-    compute_command call for each vertex during operation. Only populates
-    vertices whose pooled window is exact (see _get_local_window/
+    """Precompute gp_blocks for every known (vertex_id, vbin) key at
+    init/refit time, rather than paying the O(n_local^3) alpha solve on the
+    first compute_command call for each key during operation. Only populates
+    keys whose pooled window is exact (see _get_local_window/
     _gp_block_cache) -- the rest fall back to being computed on demand."""
     if self._gp_hyperparams is None or self._disable_gp:
       return
     n_cached = 0
-    for vertex_id in list(self._vertex_bins.keys()):
-      A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id, query_a=None)
+    for vertex_id, vbin in list(self._vertex_bins.keys()):
+      A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id, vbin, query_a=None)
       if not exact or not np.any(valid_mask):
         continue
-      self._gp_block_cache[vertex_id] = self._compute_gp_block(A_local, valid_mask, G_local)
+      self._gp_block_cache[(vertex_id, vbin)] = self._compute_gp_block(A_local, valid_mask, G_local)
       n_cached += 1
     self.logger.info(
-        f"[gp_mpc] warmed gp_block cache for {n_cached}/{len(self._vertex_bins)} known vertices")
+        f"[gp_mpc] warmed gp_block cache for {n_cached}/{len(self._vertex_bins)} known (vertex, vbin) keys")
 
   def compute_gp_predicted_disturbance(self, gp_block, query_a):
     if gp_block is None:
@@ -460,8 +490,10 @@ class GPMPCBicycleController(BaseController):
     g_hat = y - x_bar
     g_hat[:, 2] = np.arctan2(np.sin(g_hat[:, 2]), np.cos(g_hat[:, 2]))
 
+    u_k_0_idx = GP_INPUTS.index("u_k[0]")
     for i, vertex_id in enumerate(df["vertex_id"].values):
-      self._add_experience(int(vertex_id), X[i], g_hat[i])
+      vbin = velocity_bin(X[i, u_k_0_idx], self._bin_resolution)
+      self._add_experience(int(vertex_id), vbin, X[i], g_hat[i])
     return df
 
   def _fit_gp_from_data(self):
@@ -543,7 +575,8 @@ class GPMPCBicycleController(BaseController):
     g_hat = np.asarray(x_k_p1, dtype=float) - x_bar
     g_hat[2] = np.arctan2(np.sin(g_hat[2]), np.cos(g_hat[2]))
     a_k = np.concatenate([x_k, v_km1, u_k, u_km1])
-    self._add_experience(vertex_id, a_k, g_hat)
+    vbin = velocity_bin(u_k[0], self._bin_resolution)
+    self._add_experience(vertex_id, vbin, a_k, g_hat)
 
   def _write_gp_training_data(self):
     if not self._data_rows or not self._data_path:
@@ -766,8 +799,9 @@ class GPMPCBicycleController(BaseController):
         f"vertex={sid} gp_active={self._gp_hyperparams is not None}")
 
     query_a0 = np.concatenate([x0, v_km1_meas, u_km1, u_km1])
+    vbin0 = velocity_bin(u_km1[0], self._bin_resolution)
     t_precompute = time.perf_counter()
-    gp_block = self._precompute_gp_block(sid, query_a0)
+    gp_block = self._precompute_gp_block(sid, vbin0, query_a0)
     self._timing_logger.log("PrecomputeGPBlock", time.perf_counter() - t_precompute)
 
     # _gp_eval_time_accum accumulates inside compute_gp_predicted_disturbance(_and_jac)
