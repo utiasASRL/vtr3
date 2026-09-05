@@ -1,0 +1,42 @@
+## Online Lidar VTR3 + standalone GP-neighbor-FBL-MPC controller
+session_name: vtr_online_ouster_hunter_standalone_gp_neighbor_fbl_mpc
+
+start_directory: ${VTRTEMP}
+suppress_history: false
+
+windows:
+  - window_name: vtr_navigation_system
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+      - ros2 run vtr_gui setup_client  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+    panes:
+      - >
+        ros2 launch vtr_navigation vtr_hunters.launch.py
+        base_params:=ouster_hunter_standalone_ctrl.yaml
+        start_new_graph:=false
+        use_sim_time:=false
+        planner:="bicycle_mpc"
+        command_topic:=/$ROBOT_NAME/vtr_command_disabled
+        model_dir:=${VTRROOT}/models
+
+  - window_name: standalone_controller
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      - >
+        ros2 launch vtr_standalone_controllers standalone_controller.launch.py
+        namespace:=$ROBOT_NAME/vtr
+        params:=gp_neighbor_fbl_mpc_ouster_hunter.yaml
+        log_level:=info
+
+  - window_name: vtr_gui
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      - ros2 run vtr_gui socket_client  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+      - ros2 run vtr_gui socket_server  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+      - ros2 run vtr_gui web_server  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+      - ros2 run vtr_gui setup_server  --ros-args -r __ns:=/$ROBOT_NAME/vtr

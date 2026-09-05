@@ -1,0 +1,55 @@
+/**:
+  ros__parameters:
+    controller_type: gp_neighbor_fbl_mpc
+    control_period_ms: 100
+    # Node is launched inside the {robot_name}/vtr namespace (see
+    # online_ouster_hunter_standalone_ctrl.launch.yaml), so these resolve
+    # against the topics vtr_path_planning already publishes there, both
+    # relative to the same trunk-vertex ("path") frame -- no separate
+    # odometry-frame composition needed:
+    #   {robot_name}/vtr/local_mpc_ref_pose_array   (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/robot_pose_in_path_frame   (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/ref_vel                    (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/odometry                   (vtr_tactic RvizTacticCallback; used here only for
+    #                                                 twist.twist linear/angular velocity)
+    #   {robot_name}/vtr/trunk_vertex_id             (BaseReferenceAdjustmentMPCPathTracker; this is
+    #                                                 the vertex-binning key gp_neighbor_fbl_mpc.py bins
+    #                                                 GP experiences by)
+    path_topic: local_mpc_ref_pose_array
+    robot_pose_topic: robot_pose_in_path_frame
+    ref_vel_topic: ref_vel
+    odometry_topic: odometry
+    sid_topic: trunk_vertex_id
+    # Absolute: the robot's drive input lives outside the vtr namespace.
+    # VTR's own command output must be disabled (vtr.launch.py
+    # disable_vtr_command:=true / vtr_hunters.launch.py command_topic to a
+    # dead topic) so this is the only thing writing to cmd_vel.
+    command_topic: /col_mustard/cmd_vel
+
+    controller_params:
+      dt: 0.1
+      L: 0.65
+      N: 15
+      q_lat: 1.0
+      q_head: 1.0
+      r: 1.0
+      max_steering_angle: 0.5235987755982988  # 30 deg, in radians
+
+      # Local-GP-window / vertex-binning (Ostafew et al. 2014/2016, ported
+      # from gp_mpc.py) -- vertex-only key (no velocity bin), since this
+      # controller's GP already takes v_k_m1/nu_k/nu_k_m1 as direct kernel
+      # inputs. See gp_neighbor_fbl_mpc.py's module docstring.
+      n_local: 50
+      c_vertex: 5
+      c_bin: 4
+
+      gp_param_path: /home/indro/ASRL/vtr3/models/vtr_gp_neighbor_fbl_mpc/gp_hyperparams.yaml
+      gp_data_path: /home/indro/ASRL/vtr3/models/vtr_gp_neighbor_fbl_mpc/gp_training_data.csv
+      gp_num_restarts: 0
+      disable_gp: false
+
+      # Running GP performance stats (predicted vs. realized residual, per
+      # z-dimension) -- written on shutdown and on long-staleness, logged
+      # periodically every gp_metrics_log_period cycles.
+      gp_metrics_path: /home/indro/ASRL/vtr3/models/vtr_gp_neighbor_fbl_mpc/gp_metrics.yaml
+      gp_metrics_log_period: 100
