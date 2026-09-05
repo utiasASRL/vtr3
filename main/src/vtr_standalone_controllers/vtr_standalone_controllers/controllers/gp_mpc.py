@@ -86,6 +86,33 @@ GP_DIM_NAMES = ["x", "y", "yaw"]
 N_GP_INPUTS = len(GP_INPUTS)
 
 
+def corrected_xy_from_pose(pose):
+  """robot_pose_in_path_frame and local_mpc_ref_pose_array are published as
+  tf2::toMsg(Eigen::Affine3d(T.matrix())), i.e. straight from lgmath's raw
+  r_ab_inb() translation (see mpc_common.cpp's tf_to_global, which reads the
+  same accessor) -- NOT the robot/pose's actual (x, y) position in the path
+  frame. For T_ba with a=path, b=robot: r_ab_inb() = -C_ba @ p_r_in_a, a
+  heading-rotated, generally-wrong vector; the correct "robot's position in
+  the path frame" is r_ba_ina() = -C_ba.T @ r_ab_inb() = p_r_in_a (numerically
+  verified: for a robot truly at path-frame (1, 0) facing 90deg, r_ab_inb()
+  reads back ~(0, -1), while this correction reads back (1, 0)).
+
+  Reconstructs C_ba (2D rotation by the message's own yaw -- planar motion,
+  matching yaw_from_quaternion's roll/pitch=0 assumption) from the message's
+  quaternion, then undoes the rotation applied to the published position to
+  recover the true (x, y). Does not touch orientation: yaw itself is
+  unaffected by this bug (rot2vec(C_ba) is not r_ab_inb-dependent).
+  """
+  yaw = yaw_from_quaternion(pose.orientation)
+  cos_t, sin_t = np.cos(yaw), np.sin(yaw)
+  # r_ab_inb (published), rotated by C_ba.T (2D case: C_ba.T = C_ba with -yaw)
+  # to recover r_ba_ina = -C_ba.T @ r_ab_inb.
+  rx_pub, ry_pub = pose.position.x, pose.position.y
+  x = -(cos_t * rx_pub + sin_t * ry_pub)
+  y = -(-sin_t * rx_pub + cos_t * ry_pub)
+  return x, y, yaw
+
+
 def velocity_bin(v_cmd, bin_resolution):
   """Matches bicycle_mpc_disturbance_model_path_tracker.cpp's velocityBin:
   floor(v_cmd / bin_resolution), an integer bin index for commanded linear
@@ -286,6 +313,14 @@ class GPMPCBicycleController(BaseController):
     self._data_rows = []  # buffered training rows, flushed to self._data_path
 
     self._x_km1 = None      # x_k from the previous cycle, to pair with this cycle's observed x_k -> training example
+    # vertex_id x_k_m1 was measured relative to. x_k[0]/x_k[1] are trunk-vertex-relative
+    # (reset to ~0 at each vertex the robot passes), so pairing self._x_km1 against this
+    # cycle's x0 as one continuous-frame transition is only valid when the trunk vertex
+    # hasn't changed in between -- otherwise nominal_kinematic_model's prediction (made in
+    # the OLD vertex's frame) is compared against x0 (in the NEW vertex's frame), producing
+    # a large spurious residual with no relation to real robot dynamics. See compute_command's
+    # sid != self._sid_km1 check before logging a training row.
+    self._sid_km1 = None
     self._u_km1 = None      # control applied last cycle
     self._u_km2 = None      # control applied two cycles ago (the "u_k_m1" for the u_km1 transition)
     self._v_km1_meas = None  # measured velocity from the previous cycle, for GP_INPUTS' v_k_m1
@@ -763,9 +798,13 @@ class GPMPCBicycleController(BaseController):
 
   def _build_reference_trajectory(self, path_msg, nearest_idx, v):
     path_poses = path_msg.poses
-    xs = np.array([p.pose.position.x for p in path_poses])
-    ys = np.array([p.pose.position.y for p in path_poses])
-    yaws = np.array([yaw_from_quaternion(p.pose.orientation) for p in path_poses])
+    # local_mpc_ref_pose_array is published straight from lgmath's raw,
+    # un-corrected translation (see corrected_xy_from_pose's docstring) --
+    # correct each pose's (x, y) before use, same as the robot's own pose.
+    corrected = [corrected_xy_from_pose(p.pose) for p in path_poses]
+    xs = np.array([c[0] for c in corrected])
+    ys = np.array([c[1] for c in corrected])
+    yaws = np.array([c[2] for c in corrected])
 
     tail_x, tail_y = xs[nearest_idx:], ys[nearest_idx:]
     seg_len = np.hypot(np.diff(tail_x), np.diff(tail_y))
@@ -780,7 +819,10 @@ class GPMPCBicycleController(BaseController):
     path_poses = path_msg.poses
     if len(path_poses) == 0:
       raise ValueError("Empty path passed to compute_command")
-    dists = [(p.pose.position.x - rx) ** 2 + (p.pose.position.y - ry) ** 2 for p in path_poses]
+    # rx/ry are already-corrected robot coordinates (see corrected_xy_from_pose);
+    # correct each path pose the same way before comparing distances.
+    dists = [(cx - rx) ** 2 + (cy - ry) ** 2
+             for cx, cy, _ in (corrected_xy_from_pose(p.pose) for p in path_poses)]
     return int(np.argmin(dists))
 
   # Controller entry point
@@ -790,9 +832,11 @@ class GPMPCBicycleController(BaseController):
     t_0 = time.perf_counter()
     command = Twist()
 
-    rx = pose_msg.pose.pose.position.x
-    ry = pose_msg.pose.pose.position.y
-    robot_yaw = yaw_from_quaternion(pose_msg.pose.pose.orientation)
+    # robot_pose_in_path_frame is published straight from lgmath's raw,
+    # un-corrected translation -- see corrected_xy_from_pose's docstring for
+    # why pose_msg.pose.pose.position is not directly the robot's (x, y) in
+    # the path frame.
+    rx, ry, robot_yaw = corrected_xy_from_pose(pose_msg.pose.pose)
     x0 = np.array([rx, ry, robot_yaw])
 
     v = np.sqrt(linear_vel.x**2 + linear_vel.y**2 + linear_vel.z**2)
@@ -831,15 +875,25 @@ class GPMPCBicycleController(BaseController):
     applied_disturbance = self.compute_gp_predicted_disturbance(gp_block, query_a_applied)
     self.logger.info(f"[gp_mpc] first-step GP disturbance: {applied_disturbance}")
 
-    if self._x_km1 is not None and v >= self._min_vel:
+    same_vertex = self._x_km1 is not None and sid == self._sid_km1
+    if same_vertex and v >= self._min_vel:
       self._log_training_row(sid, self._x_km1, v_km1_meas, u_km1,
                               self._u_km2 if self._u_km2 is not None else u_km1, x0)
+    elif self._x_km1 is not None and not same_vertex:
+      # x_k[0]/x_k[1] are trunk-vertex-relative -- a vertex change between self._x_km1's
+      # cycle and this one means x_km1 and x0 are expressed in different local frames, so
+      # nominal_kinematic_model's single-frame prediction would be spuriously wrong for
+      # this transition (see _sid_km1's docstring). Skip logging rather than poison the GP.
+      self.logger.debug(
+          f"[gp_mpc] skipping training row -- vertex changed {self._sid_km1}->{sid} "
+          f"mid-transition, x_km1/x0 are in different local frames")
     elif self._x_km1 is not None:
       self.logger.debug(
           f"[gp_mpc] skipping training row -- measured v={v:.3f} < min_vel={self._min_vel} "
           f"(likely deadman inactive / stationary)")
 
     self._x_km1 = x0
+    self._sid_km1 = sid
     self._u_km2 = self._u_km1
     self._u_km1 = u_k
     self._v_km1_meas = u_km1
