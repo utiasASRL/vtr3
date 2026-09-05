@@ -1,0 +1,54 @@
+## Online Lidar VTR3 + standalone GP-MPC controller (Ostafew-style
+## scipy.optimize.least_squares NLLS MPC with a vertex-binned local GP
+## disturbance model -- see vtr_standalone_controllers/controllers/gp_mpc.py).
+## VTR runs mapping/localization/planning as usual but its own command
+## output is disabled; the standalone controller consumes VTR's
+## reference/odometry topics and is the only thing publishing to cmd_vel.
+session_name: vtr_online_ouster_hunter_standalone_gp_mpc
+
+start_directory: ${VTRTEMP}
+suppress_history: false
+
+windows:
+  - window_name: vtr_navigation_system
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+      - ros2 run vtr_gui setup_client  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+    panes:
+      - >
+        ros2 launch vtr_navigation vtr_hunters.launch.py
+        base_params:=ouster_hunter_standalone_ctrl.yaml
+        start_new_graph:=false
+        use_sim_time:=false
+        planner:="bicycle_mpc"
+        command_topic:=/$ROBOT_NAME/vtr_command_disabled
+        model_dir:=${VTRROOT}/models
+
+  - window_name: standalone_controller
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      - >
+        ros2 launch vtr_standalone_controllers standalone_controller.launch.py
+        namespace:=$ROBOT_NAME/vtr
+        params:=gp_mpc_ouster_hunter.yaml
+        log_level:=debug
+
+  - window_name: vtr_gui
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      - ros2 run vtr_gui socket_client  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+      - ros2 run vtr_gui socket_server  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+      - ros2 run vtr_gui web_server  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+      - ros2 run vtr_gui setup_server  --ros-args -r __ns:=/$ROBOT_NAME/vtr
+
+  - window_name: rviz
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      - rviz2 -d ${VTRSRC}/rviz/error_predictor.rviz

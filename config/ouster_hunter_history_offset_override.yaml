@@ -1,0 +1,10 @@
+## Override on top of ouster_hunter_default.yaml (base_params) that enables
+## the history-based reference-adjustment error predictor (graph-based
+## lookup of past-repeat tracking error, no neural network/model_path
+## needed) on top of the plain bicycle_mpc NMPC tracker.
+/**:
+  ros__parameters:
+    path_planning:
+      error_predictor:
+        mode: 3  # 0=None, 1=NumericalNN, 2=ImageNN, 3=HistoryBased
+        history_lookup_mode: 0  # 0=Last Repeat, 1=Accumulate Repeats, ...

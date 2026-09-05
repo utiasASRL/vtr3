@@ -1,0 +1,10 @@
+## Override on top of ouster_hunter_default.yaml (base_params) that enables
+## the numerical (non-image) neural-network reference-adjustment error
+## predictor on top of the plain bicycle_mpc NMPC tracker. model_path/
+## nn_target_mode/etc. are inherited from ouster_hunter_default.yaml's
+## error_predictor block -- only mode changes here.
+/**:
+  ros__parameters:
+    path_planning:
+      error_predictor:
+        mode: 1  # 0=None, 1=NumericalNN, 2=ImageNN, 3=HistoryBased
