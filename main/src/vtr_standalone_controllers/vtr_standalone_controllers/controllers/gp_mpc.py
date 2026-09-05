@@ -689,6 +689,13 @@ class GPMPCBicycleController(BaseController):
     v_cmd, psi_cmd = float(u_k[0]), float(u_k[1])
     psi_cmd = np.clip(psi_cmd, self._psi_bounds[0], self._psi_bounds[1])
 
+    # Disturbance actually applied to the executed command (k=0 of the
+    # accepted solve, using the real u_k/u_km1 rather than the solver's
+    # initial guess) -- matches gp_fbl_mpc's "first-step GP disturbance" log.
+    query_a_applied = np.concatenate([x0, v_km1_meas, u_k, u_km1])
+    applied_disturbance = self.compute_gp_predicted_disturbance(gp_block, query_a_applied)
+    self.logger.info(f"[gp_mpc] first-step GP disturbance: {applied_disturbance}")
+
     if self._x_km1 is not None:
       self._log_training_row(sid, self._x_km1, v_km1_meas, u_km1,
                               self._u_km2 if self._u_km2 is not None else u_km1, x0)
