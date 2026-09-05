@@ -244,6 +244,10 @@ class GPMPCBicycleController(BaseController):
     self._u_km1 = None      # control applied last cycle
     self._u_km2 = None      # control applied two cycles ago (the "u_k_m1" for the u_km1 transition)
     self._v_km1_meas = None  # measured velocity from the previous cycle, for GP_INPUTS' v_k_m1
+    # Accumulates time spent inside compute_gp_predicted_disturbance(_and_jac)
+    # across one _solve_mpc call, for the "GPEval" timing-log breakdown --
+    # reset at the start of each _solve_mpc, read/logged in compute_command.
+    self._gp_eval_time_accum = 0.0
     self._U_prev = None     # warm-start control sequence (N, 2), shifted each cycle
 
     self.logger.info(
@@ -337,18 +341,23 @@ class GPMPCBicycleController(BaseController):
   def compute_gp_predicted_disturbance(self, gp_block, query_a):
     if gp_block is None:
       return np.zeros(len(GP_DIM_NAMES))
+    t0 = time.perf_counter()
     mean, _ = gp_predict_mean_and_grad_batched(
         query_a, gp_block["A_ell_stack"], gp_block["sq_norms_stack"], gp_block["valid_mask"],
         gp_block["length_scales_stack"], gp_block["sigma_f2_stack"], gp_block["alpha_stack"])
+    self._gp_eval_time_accum += time.perf_counter() - t0
     return mean
 
   def compute_gp_predicted_disturbance_and_jac(self, gp_block, query_a):
     n_dims = len(GP_DIM_NAMES)
     if gp_block is None:
       return np.zeros(n_dims), np.zeros((n_dims, N_GP_INPUTS))
-    return gp_predict_mean_and_grad_batched(
+    t0 = time.perf_counter()
+    out, jac = gp_predict_mean_and_grad_batched(
         query_a, gp_block["A_ell_stack"], gp_block["sq_norms_stack"], gp_block["valid_mask"],
         gp_block["length_scales_stack"], gp_block["sigma_f2_stack"], gp_block["alpha_stack"])
+    self._gp_eval_time_accum += time.perf_counter() - t0
+    return out, jac
 
   def _load_gp_from_previous_run(self):
     if not self._gp_param_path or not os.path.exists(self._gp_param_path):
@@ -688,9 +697,17 @@ class GPMPCBicycleController(BaseController):
         f"vertex={sid} gp_active={self._gp_hyperparams is not None}")
 
     query_a0 = np.concatenate([x0, v_km1_meas, u_km1, u_km1])
+    t_precompute = time.perf_counter()
     gp_block = self._precompute_gp_block(sid, query_a0)
+    self._timing_logger.log("PrecomputeGPBlock", time.perf_counter() - t_precompute)
 
+    # _gp_eval_time_accum accumulates inside compute_gp_predicted_disturbance(_and_jac)
+    # -- reset here so "GPEvalInSolve" below reflects only this solve's calls.
+    self._gp_eval_time_accum = 0.0
+    t_solve = time.perf_counter()
     U = self._solve_mpc(x0, reference_trajectory, u_km1, v_km1_meas, gp_block)
+    self._timing_logger.log("SolveMPC", time.perf_counter() - t_solve)
+    self._timing_logger.log("GPEvalInSolve", self._gp_eval_time_accum)
     u_k = U[0]
     v_cmd, psi_cmd = float(u_k[0]), float(u_k[1])
     psi_cmd = np.clip(psi_cmd, self._psi_bounds[0], self._psi_bounds[1])
