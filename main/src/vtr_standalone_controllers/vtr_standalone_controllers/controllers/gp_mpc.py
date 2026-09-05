@@ -122,6 +122,29 @@ def gp_predict_mean_and_grad(a_query, A_local, valid_mask, length_scales, sigma_
   return mean, grad
 
 
+def gp_predict_mean_and_grad_batched(a_query, A_ell_stack, sq_norms_stack, valid_mask,
+                                      length_scales_stack, sigma_f2_stack, alpha_stack):
+  """Vectorized gp_predict_mean_and_grad over the leading (n_dims,) axis of the
+  per-dim GP blocks, replacing n_dims separate Python calls (each redoing
+  A_local/length_scales from scratch) with one batched numpy computation.
+  A_ell_stack/sq_norms_stack are precomputed once per gp_block (see
+  _precompute_gp_block), not per query, since A_local/length_scales are
+  constant across all rollout steps and solver iterations within one solve.
+  """
+  # q_ell_stack, k_star_stack: (n_dims, n_local)
+  q_ell_stack = a_query[None, :] / length_scales_stack
+  q_sq_norms = np.sum(q_ell_stack ** 2, axis=1)
+  cross = np.einsum('dnp,dp->dn', A_ell_stack, q_ell_stack)
+  k_star_stack = (sigma_f2_stack[:, None]
+                  * np.exp(-0.5 * (q_sq_norms[:, None] + sq_norms_stack - 2 * cross))
+                  * valid_mask[None, :])
+  mean = np.einsum('dn,dn->d', k_star_stack, alpha_stack)
+  weights = alpha_stack * k_star_stack  # (n_dims, n_local)
+  # (A_ell_stack - q_ell_stack[:, None, :]): (n_dims, n_local, p)
+  grad = np.einsum('dn,dnp->dp', weights, A_ell_stack - q_ell_stack[:, None, :]) / length_scales_stack
+  return mean, grad
+
+
 def nominal_kinematic_model_and_jac(x, u, u_km1, dt, alpha_v=0.4, alpha_psi=0.9, L=0.65):
   weighted_v = alpha_v * u_km1[0] + (1 - alpha_v) * u[0]
   weighted_psi = alpha_psi * u_km1[1] + (1 - alpha_psi) * u[1]
@@ -278,41 +301,48 @@ class GPMPCBicycleController(BaseController):
     if not np.any(valid_mask):
       return None
 
-    block = {"A_local": A_local, "valid_mask": valid_mask, "dims": {}}
+    n_dims = len(GP_DIM_NAMES)
+    length_scales_stack = np.zeros((n_dims, N_GP_INPUTS))
+    sigma_f2_stack = np.zeros(n_dims)
+    alpha_stack = np.zeros((n_dims, self._n_local))
     for i, dim in enumerate(GP_DIM_NAMES):
       p = self._gp_hyperparams[dim]
       length_scales = np.atleast_1d(p["length_scales"])
-      alpha = compute_gp_alpha(A_local, G_local[:, i], valid_mask,
-                                length_scales, p["sigma_f2"], p["sigma_n2"])
-      block["dims"][dim] = {"length_scales": length_scales, "sigma_f2": p["sigma_f2"], "alpha": alpha}
-    return block
+      length_scales_stack[i] = length_scales
+      sigma_f2_stack[i] = p["sigma_f2"]
+      alpha_stack[i] = compute_gp_alpha(A_local, G_local[:, i], valid_mask,
+                                         length_scales, p["sigma_f2"], p["sigma_n2"])
+
+    # A_ell_stack/sq_norms_stack depend only on A_local and length_scales_stack,
+    # both fixed for the whole _solve_mpc call -- precompute once here instead
+    # of redoing them on every one of the O(N * max_nfev) per-step GP queries.
+    A_ell_stack = A_local[None, :, :] / length_scales_stack[:, None, :]
+    sq_norms_stack = np.sum(A_ell_stack ** 2, axis=2)
+
+    return {
+        "valid_mask": valid_mask,
+        "length_scales_stack": length_scales_stack,
+        "sigma_f2_stack": sigma_f2_stack,
+        "alpha_stack": alpha_stack,
+        "A_ell_stack": A_ell_stack,
+        "sq_norms_stack": sq_norms_stack,
+    }
 
   def compute_gp_predicted_disturbance(self, gp_block, query_a):
     if gp_block is None:
       return np.zeros(len(GP_DIM_NAMES))
-
-    out = np.zeros(len(GP_DIM_NAMES))
-    for i, dim in enumerate(GP_DIM_NAMES):
-      d = gp_block["dims"][dim]
-      out[i] = gp_predict_mean(query_a, gp_block["A_local"], gp_block["valid_mask"],
-                                d["length_scales"], d["sigma_f2"], d["alpha"])
-    return out
+    mean, _ = gp_predict_mean_and_grad_batched(
+        query_a, gp_block["A_ell_stack"], gp_block["sq_norms_stack"], gp_block["valid_mask"],
+        gp_block["length_scales_stack"], gp_block["sigma_f2_stack"], gp_block["alpha_stack"])
+    return mean
 
   def compute_gp_predicted_disturbance_and_jac(self, gp_block, query_a):
     n_dims = len(GP_DIM_NAMES)
     if gp_block is None:
       return np.zeros(n_dims), np.zeros((n_dims, N_GP_INPUTS))
-
-    out = np.zeros(n_dims)
-    jac = np.zeros((n_dims, N_GP_INPUTS))
-    for i, dim in enumerate(GP_DIM_NAMES):
-      d = gp_block["dims"][dim]
-      mean, grad = gp_predict_mean_and_grad(
-          query_a, gp_block["A_local"], gp_block["valid_mask"],
-          d["length_scales"], d["sigma_f2"], d["alpha"])
-      out[i] = mean
-      jac[i] = grad
-    return out, jac
+    return gp_predict_mean_and_grad_batched(
+        query_a, gp_block["A_ell_stack"], gp_block["sq_norms_stack"], gp_block["valid_mask"],
+        gp_block["length_scales_stack"], gp_block["sigma_f2_stack"], gp_block["alpha_stack"])
 
   def _load_gp_from_previous_run(self):
     if not self._gp_param_path or not os.path.exists(self._gp_param_path):
