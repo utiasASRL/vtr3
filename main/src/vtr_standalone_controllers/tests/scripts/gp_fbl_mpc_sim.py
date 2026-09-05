@@ -81,7 +81,7 @@ class MockOdometry:
         self.pose = _PoseWithCovariance(x, y, yaw)
 
 
-def build_reference_path(length=30.0, n_points=2000):
+def build_reference_path(length=15.0, n_points=500):
     path_x = np.linspace(0, length, n_points)
     path_y = 0.5 * np.sin(2 * np.pi * path_x / 10)
     path_yaw = np.arctan2(np.gradient(path_y), np.gradient(path_x))
@@ -205,11 +205,22 @@ def run_one_trial(args, path, seed, disable_gp=False, skip_fit=False):
     lateral_errors, heading_errors, psi_cmds = [], [], []
     step_times = []
 
+    # Measured body-frame velocity, as a real odometry.twist.twist would
+    # report it -- updated at the end of each step from that step's
+    # realized (bias+noise-affected) motion, so at step k it reflects what
+    # was actually measured up through step k-1, not the not-yet-computed
+    # command for step k. angular_vel.z is the realized yaw rate implied
+    # by the bicycle model (v*tan(psi)/L), not the commanded psi itself.
+    linear_vel = _Vector3(0.0, 0.0, 0.0)
+    angular_vel = _Vector3(0.0, 0.0, 0.0)
+
     for step in range(args.n_steps):
         odom_msg = MockOdometry(state[0], state[1], state[2])
 
         t0 = time.perf_counter()
-        command = controller.compute_command(path_msg, odom_msg, ref_vel=args.ref_vel)
+        command = controller.compute_command(
+            path_msg, odom_msg, ref_vel=args.ref_vel,
+            linear_vel=linear_vel, angular_vel=angular_vel)
         step_times.append(time.perf_counter() - t0)
         v_cmd = command.linear.x
         psi_cmd = command.angular.z
@@ -226,6 +237,8 @@ def run_one_trial(args, path, seed, disable_gp=False, skip_fit=False):
             -np.radians(args.max_steering_angle_deg),
             np.radians(args.max_steering_angle_deg),
         )
+        linear_vel = _Vector3(v_realized, 0.0, 0.0)
+        angular_vel = _Vector3(0.0, 0.0, (v_realized / args.wheelbase) * np.tan(psi_realized))
 
         state = bicycle_step(state, v_realized, psi_realized, args.wheelbase, args.dt)
         xs.append(state[0])

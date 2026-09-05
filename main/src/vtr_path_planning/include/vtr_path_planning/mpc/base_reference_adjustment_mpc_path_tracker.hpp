@@ -32,6 +32,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/float64.hpp>
+#include <std_msgs/msg/u_int64.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <vtr_path_planning_msgs/msg/path_info_for_external_navigation.hpp>
 #include <deque>
@@ -47,6 +48,7 @@ using ImuMsg = sensor_msgs::msg::Imu;
 using PathInfoMsg = vtr_path_planning_msgs::msg::PathInfoForExternalNavigation;
 using RefVelMsg = std_msgs::msg::Float64;
 using RobotPoseMsg = geometry_msgs::msg::PoseStamped;
+using TrunkVidMsg = std_msgs::msg::UInt64;
 
 enum class ReferenceAdjustmentMode {
   None = 0,
@@ -128,6 +130,12 @@ class BaseReferenceAdjustmentMPCPathTracker : public BaseMPCPathTracker {
   // controllers) can compute lateral/heading error without needing to
   // reconstruct a world/odom-frame path themselves.
   rclcpp::Publisher<RobotPoseMsg>::SharedPtr robot_pose_in_path_frame_pub_;
+  // Current trunk vertex ID (chain.trunkVertexId(), combined 64-bit form) --
+  // the topological-map node the robot is currently localized/tracking
+  // against, for external consumers that need to key data by graph vertex
+  // (distinct from trunkSequenceId(), which is just a position counter
+  // along the chain).
+  rclcpp::Publisher<TrunkVidMsg>::SharedPtr trunk_vid_pub_;
 
   BaseErrorPredictor::Ptr error_predictor_ = nullptr;
 

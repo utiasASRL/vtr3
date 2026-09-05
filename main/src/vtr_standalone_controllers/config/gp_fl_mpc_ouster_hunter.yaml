@@ -10,9 +10,14 @@
     #   {robot_name}/vtr/local_mpc_ref_pose_array   (BaseReferenceAdjustmentMPCPathTracker)
     #   {robot_name}/vtr/robot_pose_in_path_frame   (BaseReferenceAdjustmentMPCPathTracker)
     #   {robot_name}/vtr/ref_vel                    (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/odometry                   (vtr_tactic RvizTacticCallback; used here only for
+    #                                                 twist.twist linear/angular velocity)
+    #   {robot_name}/vtr/trunk_vertex_id             (BaseReferenceAdjustmentMPCPathTracker)
     path_topic: local_mpc_ref_pose_array
     robot_pose_topic: robot_pose_in_path_frame
     ref_vel_topic: ref_vel
+    odometry_topic: odometry
+    sid_topic: trunk_vertex_id
     # Absolute: the robot's drive input lives outside the vtr namespace.
     # VTR's own command output must be disabled (vtr.launch.py
     # disable_vtr_command:=true / vtr_hunters.launch.py command_topic to a
@@ -32,3 +37,9 @@
       gp_data_path: /home/indro/ASRL/vtr3/models/vtr_gp_fl_mpc/gp_training_data.csv
       gp_num_restarts: 0
       disable_gp: false
+
+      # Running GP performance stats (predicted vs. realized residual, per
+      # z-dimension) -- written on shutdown and on long-staleness, logged
+      # periodically every gp_metrics_log_period cycles.
+      gp_metrics_path: /home/indro/ASRL/vtr3/models/vtr_gp_fl_mpc/gp_metrics.yaml
+      gp_metrics_log_period: 100

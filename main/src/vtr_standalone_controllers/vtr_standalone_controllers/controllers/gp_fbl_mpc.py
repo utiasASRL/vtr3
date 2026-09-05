@@ -52,15 +52,18 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     self._z_prev_v = None
     self._disable_gp = params.get("disable_gp", False)
 
+    self._metrics_path = params.get("gp_metrics_path", "")
+    self._metrics_log_period = params.get("gp_metrics_log_period", 100)
+    self._gp_metric_abs_err_sum = np.zeros(2)
+    self._gp_metric_sq_err_sum = np.zeros(2)
+    self._gp_metric_count = 0
+
     self.logger.info(
         f"[gp_fbl_mpc] init: gp_param_path='{self._gp_param_path}' "
         f"gp_data_path='{self._data_path}' gp_num_restarts={self._num_restarts} "
         f"disable_gp={self._disable_gp}")
 
     self._load_gp_from_previous_run()
-    # Re-initializing (node restart) should re-fit fresh hyperparameters
-    # from whatever training data has accumulated so far, rather than only
-    # ever relying on the fixed params loaded above or waiting for __del__.
     self._fit_gp_from_data()
 
     timing_log_path = make_timing_log_path("~/vtr_timing_logs/GP/")
@@ -118,35 +121,32 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
       self._gp_models = {}
     self._gp_models[dim] = model
 
-  def __del__(self):
-    self.logger.info("[gp_fbl_mpc] shutting down -- flushing training data and re-fitting GP")
-    self._write_gp_training_data()
-    self._fit_gp_from_data()
-
   def on_stale(self):
-    """Called by the hosting node once inputs have been stale for its
-    long-staleness threshold (configured to 10s) -- flush whatever
-    training rows have buffered so far to disk rather than only ever
-    writing them on __del__, so a crash/kill doesn't lose them."""
     self.logger.warning(
         f"[gp_fbl_mpc] inputs stale -- flushing {len(self._data_rows)} "
         f"buffered training rows to '{self._data_path}'")
     self._write_gp_training_data()
+    self._write_gp_metrics()
     self._data_rows = []
 
-  def compute_command(self, path_msg, odometry_msg, ref_vel=1.0, sid=-1) -> Twist:
+  def compute_command(self, path_msg, pose_msg, ref_vel=1.0, sid=-1,
+                      linear_vel=None, angular_vel=None) -> Twist:
     t_0 = time.perf_counter()
     command = Twist()
     if ref_vel < 0.1:
         return command
 
-    rx = odometry_msg.pose.pose.position.x
-    ry = odometry_msg.pose.pose.position.y
-    robot_yaw = yaw_from_quaternion(odometry_msg.pose.pose.orientation)
+    self._sid = sid
+    self._linear_vel = linear_vel
+    self._angular_vel = angular_vel
+    self.logger.debug(
+        f"[gp_fbl_mpc] sid={sid} linear_vel={linear_vel} angular_vel={angular_vel}")
+
+    rx = pose_msg.pose.pose.position.x
+    ry = pose_msg.pose.pose.position.y
+    robot_yaw = yaw_from_quaternion(pose_msg.pose.pose.orientation)
     q_k = np.array([rx, ry, robot_yaw])
 
-    # Single nearest-point search -- _nearest_index_and_errors is inherited
-    # from the base class, same helper used there, no duplicate search.
     nearest_idx, delta_l, delta_h = self._nearest_index_and_errors(path_msg, rx, ry, robot_yaw)
     v = ref_vel
     v_km1 = self._z_prev_v if self._z_prev_v is not None else v
@@ -184,7 +184,9 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
         self._log_gp_training_row(self._z_km1m1, v_km1, nu_k, nu_km1, self._z)
         self._log_gp_prediction_error(self._z_km1m1, v_km1, nu_k, nu_km1, self._z)
 
-    psi_k = self.map_Nu_to_Psi(nu_k, v, delta_h)
+    meas_vel = np.sqrt(linear_vel.x**2 + linear_vel.y**2 + linear_vel.z**2)
+
+    psi_k = self.map_Nu_to_Psi(nu_k, meas_vel, delta_h)
     psi_k = np.clip(psi_k, -self._max_steering_angle, self._max_steering_angle)
 
     self._nu = u_full
@@ -228,15 +230,6 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
     return np.concatenate(blocks)
 
-  #def compute_gp_predicted_disturbance(self, z_km1, v_km1, nu_k, nu_km1):
-    #if not self._gp_models:
-      #return None
-    #t0 = time.perf_counter()
-    #x_query = pd.DataFrame([[z_km1[0], z_km1[1], v_km1, nu_k, nu_km1]], columns=GP_INPUTS)
-    #t_elapsed = time.perf_counter() - t0
-    #self._timing_logger.log("GP Inference", t_elapsed)
-    #return np.array([model.predict(x_query)[0] for model in self._gp_models.values()])
-
   def compute_gp_predicted_disturbance(self, z_km1, v_km1, nu_k, nu_km1):
     if not self._gp_models:
         return None
@@ -261,10 +254,6 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     return float(k_star @ alpha) + model._y_train_mean  # add back if normalize_y was used
 
   def _log_gp_prediction_error(self, z_km1m1, v_km1, nu_k, nu_km1, z_km1):
-    """Compare the GP's own prediction for this exact transition (made with
-    a model fit before this cycle) against what was actually observed, so
-    prediction quality is visible live rather than only inferable after
-    the fact from the training CSV."""
     z_nominal = self.F @ z_km1m1 + self.G.flatten() * nu_k
     observed_residual = z_km1 - z_nominal
 
@@ -279,6 +268,40 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     self.logger.debug(
         f"[gp_fbl_mpc] GP prediction check: predicted_residual={predicted_residual} "
         f"observed_residual={observed_residual} prediction_error={prediction_error}")
+
+    self._gp_metric_abs_err_sum += np.abs(prediction_error)
+    self._gp_metric_sq_err_sum += prediction_error ** 2
+    self._gp_metric_count += 1
+    if self._metrics_log_period > 0 and self._gp_metric_count % self._metrics_log_period == 0:
+      mae, rmse = self._compute_gp_metrics()
+      self.logger.info(
+          f"[gp_fbl_mpc] GP performance over last {self._gp_metric_count} samples: "
+          f"MAE={mae} RMSE={rmse} (per z-dim: [delta_l, v*sin(delta_h)])")
+
+  def _compute_gp_metrics(self):
+    if self._gp_metric_count == 0:
+      return np.zeros(2), np.zeros(2)
+    mae = self._gp_metric_abs_err_sum / self._gp_metric_count
+    rmse = np.sqrt(self._gp_metric_sq_err_sum / self._gp_metric_count)
+    return mae, rmse
+
+  def _write_gp_metrics(self):
+    if self._gp_metric_count == 0:
+      self.logger.debug("[gp_fbl_mpc] no GP prediction-error samples collected, skipping metrics write")
+      return
+    if not self._metrics_path:
+      self.logger.debug("[gp_fbl_mpc] gp_metrics_path not set, skipping metrics write")
+      return
+
+    mae, rmse = self._compute_gp_metrics()
+    out = {
+        "sample_count": int(self._gp_metric_count),
+        "mae": {"z_1": float(mae[0]), "z_2": float(mae[1])},
+        "rmse": {"z_1": float(rmse[0]), "z_2": float(rmse[1])},
+    }
+    with open(self._metrics_path, "w", encoding="utf-8") as f:
+      yaml.dump(out, f)
+    self.logger.info(f"[gp_fbl_mpc] wrote GP performance metrics to '{self._metrics_path}': {out}")
 
   def _log_gp_training_row(self, z_km1m1, v_km1, nu_k, nu_km1, z_km1):
     row = {

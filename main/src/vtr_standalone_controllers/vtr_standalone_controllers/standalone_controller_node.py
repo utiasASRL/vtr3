@@ -20,8 +20,8 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist, PoseArray, PoseStamped, Pose
-from nav_msgs.msg import Path
-from std_msgs.msg import Float64
+from nav_msgs.msg import Path, Odometry
+from std_msgs.msg import Float64, UInt64
 
 from vtr_standalone_controllers.controllers.passthrough_controller import PassthroughController
 from vtr_standalone_controllers.controllers.fbl_mpc import BicycleFeedbackLinearizedMPCController
@@ -68,31 +68,22 @@ class StandaloneControllerNode(Node):
         'standalone_controller',
         automatically_declare_parameters_from_overrides=True)
 
-    # automatically_declare_parameters_from_overrides above already declared
-    # any of these that the params file provides -- only fill in defaults
-    # for the ones it didn't, to avoid ParameterAlreadyDeclaredException.
     self._declare_if_needed('controller_type', 'passthrough')
     self._declare_if_needed('control_period_ms', 100)
-    # VTR publishes the MPC's rolled-out reference trajectory as a PoseArray
-    # in the trunk-vertex ("path") frame (vtr_path_planning's
-    # "local_mpc_ref_pose_array"), and the robot's own extrapolated pose in
-    # that SAME frame on "robot_pose_in_path_frame" -- both come out of the
-    # same loadMPCPath() cycle relative to T_w_p, so no cross-topic frame
-    # composition (e.g. via a separately-timed odometry topic) is needed or
-    # correct here: doing so was the source of an earlier bug where the
-    # robot appeared to wander off the path, because odometry and the path
-    # array are asynchronous and drift apart between updates.
     self._declare_if_needed('path_topic', 'local_mpc_ref_pose_array')
     self._declare_if_needed('robot_pose_topic', 'robot_pose_in_path_frame')
     self._declare_if_needed('command_topic', 'command')
     # VTR's MPC reference forward velocity (vtr_path_planning's "ref_vel").
     self._declare_if_needed('ref_vel_topic', 'ref_vel')
-    # Max age (wall-clock, since this node received the message) before
-    # path/robot pose are considered stale and control is paused.
+    # vtr_tactic's RvizTacticCallback publishes real measured body-frame
+    # linear/angular velocity on "odometry" (twist.twist) -- used here only
+    # for that velocity, not for pose/frame purposes (robot_pose_topic
+    # above already covers that, in the correct trunk-vertex frame).
+    self._declare_if_needed('odometry_topic', 'odometry')
+    # Current trunk vertex ID (topological map node), from
+    # BaseReferenceAdjustmentMPCPathTracker's "trunk_vertex_id".
+    self._declare_if_needed('sid_topic', 'trunk_vertex_id')
     self._declare_if_needed('max_input_age_s', 0.5)
-    # Longer staleness threshold that triggers controller.on_stale() (e.g.
-    # flushing buffered training data to disk) -- distinct from the short
-    # threshold above, which only zeroes the published command.
     self._declare_if_needed('long_stale_threshold_s', 10.0)
 
     controller_type = self.get_parameter('controller_type').value
@@ -100,6 +91,8 @@ class StandaloneControllerNode(Node):
     path_topic = self.get_parameter('path_topic').value
     ref_vel_topic = self.get_parameter('ref_vel_topic').value
     robot_pose_topic = self.get_parameter('robot_pose_topic').value
+    odometry_topic = self.get_parameter('odometry_topic').value
+    sid_topic = self.get_parameter('sid_topic').value
     command_topic = self.get_parameter('command_topic').value
     self._max_input_age_s = self.get_parameter('max_input_age_s').value
     self._long_stale_threshold_s = self.get_parameter('long_stale_threshold_s').value
@@ -117,6 +110,9 @@ class StandaloneControllerNode(Node):
     self._latest_path = None
     self._latest_robot_pose = None
     self._latest_ref_vel = 1.0
+    self._latest_linear_vel = None
+    self._latest_angular_vel = None
+    self._latest_sid = -1
     self._waiting_for_inputs_logged = False
     self._stale_logged = False
     self._stale_onstale_fired = False
@@ -131,6 +127,10 @@ class StandaloneControllerNode(Node):
         PoseStamped, robot_pose_topic, self._robot_pose_callback, 10)
     self._ref_vel_sub = self.create_subscription(
         Float64, ref_vel_topic, self._ref_vel_callback, 10)
+    self._odometry_sub = self.create_subscription(
+        Odometry, odometry_topic, self._odometry_callback, 10)
+    self._sid_sub = self.create_subscription(
+        UInt64, sid_topic, self._sid_callback, 10)
     self._command_pub = self.create_publisher(Twist, command_topic, 10)
 
     self._control_timer = self.create_timer(
@@ -139,6 +139,7 @@ class StandaloneControllerNode(Node):
     self.get_logger().info(
         f"Standalone controller '{controller_type}' started "
         f"(path: {path_topic}, robot_pose: {robot_pose_topic}, "
+        f"odometry: {odometry_topic}, sid: {sid_topic}, "
         f"command: {command_topic})")
 
   def _declare_if_needed(self, name, default_value):
@@ -188,6 +189,15 @@ class StandaloneControllerNode(Node):
   def _ref_vel_callback(self, msg: Float64):
     self.get_logger().debug(f"Received ref_vel message: {msg}")
     self._latest_ref_vel = msg.data
+
+  def _odometry_callback(self, msg: Odometry):
+    self.get_logger().debug(f"Received odometry message: {msg}")
+    self._latest_linear_vel = msg.twist.twist.linear
+    self._latest_angular_vel = msg.twist.twist.angular
+
+  def _sid_callback(self, msg: UInt64):
+    self.get_logger().debug(f"Received sid message: {msg}")
+    self._latest_sid = msg.data
 
   def _control_loop(self):
     # Controllers other than passthrough assume both are already populated
@@ -239,7 +249,8 @@ class StandaloneControllerNode(Node):
     try:
       command = self._controller.compute_command(
           self._latest_path, self._latest_robot_pose,
-          ref_vel=self._latest_ref_vel)
+          ref_vel=self._latest_ref_vel, sid=self._latest_sid,
+          linear_vel=self._latest_linear_vel, angular_vel=self._latest_angular_vel)
     except Exception:
       self.get_logger().error(
           f"compute_command() raised an exception:\n{traceback.format_exc()}")

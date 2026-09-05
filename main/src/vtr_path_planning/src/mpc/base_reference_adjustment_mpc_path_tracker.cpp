@@ -105,6 +105,7 @@ BaseReferenceAdjustmentMPCPathTracker::BaseReferenceAdjustmentMPCPathTracker(con
   auto node = robot_state_->node.ptr();
   ref_vel_pub_ = node->create_publisher<RefVelMsg>("ref_vel", 10);
   robot_pose_in_path_frame_pub_ = node->create_publisher<RobotPoseMsg>("robot_pose_in_path_frame", 10);
+  trunk_vid_pub_ = node->create_publisher<TrunkVidMsg>("trunk_vertex_id", 10);
 
   if (config->reference_adjustment_mode == ReferenceAdjustmentMode::ImageNeuralNetwork) {
     if (!config->reference_adjustment_model_path.empty()) {
@@ -250,6 +251,10 @@ void BaseReferenceAdjustmentMPCPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
   RefVelMsg ref_vel_msg;
   ref_vel_msg.data = mpcConfig->VF;
   ref_vel_pub_->publish(ref_vel_msg);
+
+  TrunkVidMsg trunk_vid_msg;
+  trunk_vid_msg.data = static_cast<uint64_t>(chain->trunkVertexId());
+  trunk_vid_pub_->publish(trunk_vid_msg);
 
   mpcConfig->reference_poses.clear();
   auto referenceInfo = generateHomotopyReference(p_rollout, chain, T_w_p*T_p_r_extp);

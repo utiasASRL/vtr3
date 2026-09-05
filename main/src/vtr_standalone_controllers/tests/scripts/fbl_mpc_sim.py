@@ -31,8 +31,8 @@ from vtr_standalone_controllers.controllers.fbl_mpc import (
 # Minimal duck-typed message stand-ins.
 #
 # These match the attribute paths the controller actually reads:
-#   odometry_msg.pose.pose.position.{x,y}
-#   odometry_msg.pose.pose.orientation.{x,y,z,w}
+#   pose_msg.pose.pose.position.{x,y}
+#   pose_msg.pose.pose.orientation.{x,y,z,w}
 #   path_msg.poses[i].pose.position.{x,y}
 #   path_msg.poses[i].pose.orientation.{x,y,z,w}
 #
@@ -173,10 +173,21 @@ def main():
     xs, ys, thetas = [state[0]], [state[1]], [state[2]]
     lateral_errors, heading_errors, psi_cmds = [], [], []
 
+    # Measured body-frame velocity, as a real odometry.twist.twist would
+    # report it -- updated at the end of each step from that step's
+    # realized (bias+noise-affected) motion, so at step k it reflects what
+    # was actually measured up through step k-1, not the not-yet-computed
+    # command for step k. angular_vel.z is the realized yaw rate implied
+    # by the bicycle model (v*tan(psi)/L), not the commanded psi itself.
+    linear_vel = _Vector3(0.0, 0.0, 0.0)
+    angular_vel = _Vector3(0.0, 0.0, 0.0)
+
     for step in range(args.n_steps):
         odom_msg = MockOdometry(state[0], state[1], state[2])
 
-        command = controller.compute_command(path_msg, odom_msg, ref_vel=args.ref_vel)
+        command = controller.compute_command(
+            path_msg, odom_msg, ref_vel=args.ref_vel,
+            linear_vel=linear_vel, angular_vel=angular_vel)
         v_cmd = command.linear.x
         psi_cmd = command.angular.z
         psi_cmds.append(psi_cmd)
@@ -194,6 +205,8 @@ def main():
             -np.radians(args.max_steering_angle_deg),
             np.radians(args.max_steering_angle_deg),
         )
+        linear_vel = _Vector3(v_realized, 0.0, 0.0)
+        angular_vel = _Vector3(0.0, 0.0, (v_realized / args.wheelbase) * np.tan(psi_realized))
 
         state = bicycle_step(state, v_realized, psi_realized, args.wheelbase, args.dt)
         xs.append(state[0])

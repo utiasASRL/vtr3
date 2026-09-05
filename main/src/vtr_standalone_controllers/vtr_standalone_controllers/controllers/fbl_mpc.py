@@ -52,15 +52,23 @@ class BicycleFeedbackLinearizedMPCController(BaseController):
             ref[j - 1] = [xs[idx], ys[idx], yaws[idx]]
         return ref
 
-    def compute_command(self, path_msg, odometry_msg, ref_vel=1) -> Twist:
+    def compute_command(self, path_msg, pose_msg, ref_vel=1, sid=-1,
+                        linear_vel=None, angular_vel=None) -> Twist:
         t_0 = time.perf_counter()
         command = Twist()
         if ref_vel < 0.1:
             return command
-    
-        rx = odometry_msg.pose.pose.position.x
-        ry = odometry_msg.pose.pose.position.y
-        robot_yaw = yaw_from_quaternion(odometry_msg.pose.pose.orientation)
+
+        # Made available from the node's "trunk_vertex_id"/"odometry"
+        # subscriptions for future use (e.g. as additional GP/model inputs)
+        # -- not yet consumed by the control law below.
+        self._sid = sid
+        self._linear_vel = linear_vel
+        self._angular_vel = angular_vel
+
+        rx = pose_msg.pose.pose.position.x
+        ry = pose_msg.pose.pose.position.y
+        robot_yaw = yaw_from_quaternion(pose_msg.pose.pose.orientation)
         q_k = np.array([rx, ry, robot_yaw])
     
         nearest_idx, delta_l, delta_h = self._nearest_index_and_errors(path_msg, rx, ry, robot_yaw)
@@ -118,10 +126,10 @@ class BicycleFeedbackLinearizedMPCController(BaseController):
         return nearest_idx, delta_l, delta_h
 
 
-    def compute_state_mapping(self, path_msg, odometry_msg) -> tuple[float, float]:
-        rx = odometry_msg.pose.pose.position.x
-        ry = odometry_msg.pose.pose.position.y
-        robot_yaw = yaw_from_quaternion(odometry_msg.pose.pose.orientation)
+    def compute_state_mapping(self, path_msg, pose_msg) -> tuple[float, float]:
+        rx = pose_msg.pose.pose.position.x
+        ry = pose_msg.pose.pose.position.y
+        robot_yaw = yaw_from_quaternion(pose_msg.pose.pose.orientation)
         _, delta_l, delta_h = self._nearest_index_and_errors(path_msg, rx, ry, robot_yaw)
         return delta_l, delta_h
 

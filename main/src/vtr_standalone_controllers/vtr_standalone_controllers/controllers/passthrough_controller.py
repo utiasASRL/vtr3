@@ -26,5 +26,6 @@ class PassthroughController(BaseController):
   end before any real control law is implemented.
   """
 
-  def compute_command(self, path_msg, odometry_msg, ref_vel=1.0, sid=-1) -> Twist:
+  def compute_command(self, path_msg, pose_msg, ref_vel=1.0, sid=-1,
+                      linear_vel=None, angular_vel=None) -> Twist:
     return Twist()

@@ -49,14 +49,27 @@ class TimingLogger:
             csv.writer(f).writerow([time.time(), label, duration_s * 1000.0])
 
 
+_LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40}
+
+
 class _PrintLogger:
   """Fallback logger used when no ROS logger is supplied, e.g. in the
-  standalone sim harnesses under tests/scripts/."""
+  standalone sim harnesses under tests/scripts/. Filters by level like a
+  real logger would -- default "info" so the per-cycle debug diagnostics
+  (ref/cur/errors, GP predictions, training-row buffering) don't flood a
+  multi-trial sim run's console; pass level="debug" to see them."""
 
-  def debug(self, msg): print(f"[DEBUG] {msg}")
-  def info(self, msg): print(f"[INFO] {msg}")
-  def warning(self, msg): print(f"[WARN] {msg}")
-  def error(self, msg): print(f"[ERROR] {msg}")
+  def __init__(self, level="info"):
+    self._level = _LEVELS.get(level, _LEVELS["info"])
+
+  def _log(self, level, msg):
+    if _LEVELS[level] >= self._level:
+      print(f"[{level.upper()}] {msg}")
+
+  def debug(self, msg): self._log("debug", msg)
+  def info(self, msg): self._log("info", msg)
+  def warning(self, msg): self._log("warning", msg)
+  def error(self, msg): self._log("error", msg)
 
 
 class BaseController:
@@ -71,14 +84,27 @@ class BaseController:
     self.params = params
     self.logger = logger if logger is not None else _PrintLogger()
 
-  def compute_command(self, path_msg, odometry_msg, ref_vel=1.0, sid=-1) -> Twist:
-    """Compute a control command from the current path and odometry.
+  def compute_command(self, path_msg, pose_msg, ref_vel=1.0, sid=-1,
+                       linear_vel=None, angular_vel=None) -> Twist:
+    """Compute a control command from the current path and robot pose.
 
     Args:
       path_msg: latest nav_msgs/Path (or None if not yet received)
-      odometry_msg: latest nav_msgs/Odometry (or None if not yet received)
+      pose_msg: latest robot pose in the same frame as path_msg (an
+        Odometry-shaped wrapper around robot_pose_in_path_frame's
+        PoseStamped -- note this is NOT a real nav_msgs/Odometry and
+        carries no twist; use linear_vel/angular_vel for velocity), or
+        None if not yet received
       ref_vel: latest reference velocity, for controllers that need it
-      sid: latest T&R segment ID, for controllers that log data keyed by segment
+      sid: latest trunk vertex ID (topological map node currently
+        localized/tracking against), for controllers that log data keyed
+        by graph vertex
+      linear_vel: latest measured body-frame linear velocity
+        (geometry_msgs/Vector3) from the real odometry topic's
+        twist.twist.linear, or None if odometry hasn't been received yet
+      angular_vel: latest measured body-frame angular velocity
+        (geometry_msgs/Vector3) from the real odometry topic's
+        twist.twist.angular, or None if odometry hasn't been received yet
 
     Returns:
       geometry_msgs/Twist command to publish.

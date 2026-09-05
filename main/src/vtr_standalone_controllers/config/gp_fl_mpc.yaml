@@ -23,3 +23,9 @@
       gp_data_path: /home/asrl/vtr_gp_fl_mpc/gp_training_data.csv
       gp_num_restarts: 0
       disable_gp: false
+
+      # Running GP performance stats (predicted vs. realized residual, per
+      # z-dimension) -- written on shutdown and on long-staleness, logged
+      # periodically every gp_metrics_log_period cycles.
+      gp_metrics_path: /home/asrl/vtr_gp_fl_mpc/gp_metrics.yaml
+      gp_metrics_log_period: 100
