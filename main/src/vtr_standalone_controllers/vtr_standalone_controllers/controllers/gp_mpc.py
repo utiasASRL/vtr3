@@ -164,7 +164,7 @@ class GPMPCBicycleController(BaseController):
   def __init__(self, params: dict, logger=None):
     super().__init__(params, logger=logger)
 
-    self._dt = params.get("dt", 0.1)
+    self._dt = params.get("dt", 0.25)
     self._wheelbase = params.get("L", 0.65)
     self._N = params.get("N", 15)
     self._alpha_v = params.get("alpha_v", 0.4)
@@ -175,6 +175,18 @@ class GPMPCBicycleController(BaseController):
     self._q_theta = params.get("q_theta", 0.5)
     self._r1 = params.get("r1", 0.0)
     self._r2 = params.get("r2", 0.0)
+    # Acceleration-rate soft cost, matching Acc_R1/Acc_R2 in the CasADi bicycle
+    # solvers (bicycle_solver_pt.py / bicycle_gp_dist_solver_pt.py): penalizes
+    # (u_k - u_{k-1})^T diag(acc_r1, acc_r2) (u_k - u_{k-1}) at every step.
+    self._acc_r1 = params.get("acc_r1", 0.0)
+    self._acc_r2 = params.get("acc_r2", 0.0)
+    # Hard acceleration bound, matching lin_acc_max/ang_acc_max in
+    # casadi_path_planners.cpp: |u_k - u_{k-1}| <= acc_max * dt. Only
+    # enforceable as a true box bound at k=0 (see _solve_mpc), where u_{-1}
+    # is the fixed, already-applied previous command rather than a decision
+    # variable.
+    self._lin_acc_max = params.get("lin_acc_max", np.inf)
+    self._ang_acc_max = params.get("ang_acc_max", np.inf)
     self._v_bounds = tuple(params.get("v_bounds", (0.0, 2.0)))
     self._psi_bounds = tuple(params.get("psi_bounds", (
         -params.get("max_steering_angle", np.radians(30)),
@@ -287,9 +299,6 @@ class GPMPCBicycleController(BaseController):
     return out
 
   def compute_gp_predicted_disturbance_and_jac(self, gp_block, query_a):
-    """Same as compute_gp_predicted_disturbance, plus the (3, N_GP_INPUTS)
-    Jacobian of the disturbance vector w.r.t. query_a -- used to build the
-    analytic residual Jacobian (see _rollout_with_gp_and_jac)."""
     n_dims = len(GP_DIM_NAMES)
     if gp_block is None:
       return np.zeros(n_dims), np.zeros((n_dims, N_GP_INPUTS))
@@ -307,13 +316,13 @@ class GPMPCBicycleController(BaseController):
 
   def _load_gp_from_previous_run(self):
     if not self._gp_param_path or not os.path.exists(self._gp_param_path):
-      self.logger.debug(
+      self.logger.info(
           f"[gp_mpc] no previous GP params to load (gp_param_path='{self._gp_param_path}')")
       return
     with open(self._gp_param_path, "r", encoding="utf-8") as f:
       params_by_dim = yaml.safe_load(f) or {}
     if not all(dim in params_by_dim for dim in GP_DIM_NAMES):
-      self.logger.debug("[gp_mpc] previous GP param file missing one or more dims, ignoring")
+      self.logger.info("[gp_mpc] previous GP param file missing one or more dims, ignoring")
       return
     self._gp_hyperparams = params_by_dim
     self.logger.info(f"[gp_mpc] loaded previous GP hyperparameters from '{self._gp_param_path}'")
@@ -344,10 +353,10 @@ class GPMPCBicycleController(BaseController):
   def _fit_gp_from_data(self):
     df = self._load_training_data_and_bins()
     if df is None:
-      self.logger.debug(f"[gp_mpc] skipping GP fit -- no usable data at '{self._data_path}'")
+      self.logger.info(f"[gp_mpc] skipping GP fit -- no usable data at '{self._data_path}'")
       return
     if self._disable_gp:
-      self.logger.debug("[gp_mpc] skipping GP fit -- disable_gp is set")
+      self.logger.info("[gp_mpc] skipping GP fit -- disable_gp is set")
       return
 
     X = df[GP_INPUTS]
@@ -414,7 +423,7 @@ class GPMPCBicycleController(BaseController):
         "vertex_id": vertex_id,
     }
     self._data_rows.append(row)
-    self.logger.debug(f"[gp_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
+    self.logger.info(f"[gp_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
 
     x_bar = nominal_kinematic_model(x_k, u_k, u_km1, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
     g_hat = np.asarray(x_k_p1, dtype=float) - x_bar
@@ -424,7 +433,7 @@ class GPMPCBicycleController(BaseController):
 
   def _write_gp_training_data(self):
     if not self._data_rows or not self._data_path:
-      self.logger.debug(
+      self.logger.info(
           f"[gp_mpc] nothing to write (pending_rows={len(self._data_rows)}, "
           f"gp_data_path='{self._data_path}')")
       return
@@ -523,12 +532,20 @@ class GPMPCBicycleController(BaseController):
       e_lon = np.cos(theta_ref) * dx + np.sin(theta_ref) * dy
       e_theta = so2_error(theta_ref, xs[k + 1, 2])
 
+      # Acceleration-rate soft cost, matching Acc_R1/Acc_R2 in the CasADi
+      # bicycle solvers: penalizes u_k - u_{k-1} against the previous cycle's
+      # applied command at k=0, and against U[k-1] for k>=1.
+      u_prev = u_km1_initial if k == 0 else U[k - 1]
+      du = U[k] - u_prev
+
       r.extend([
           np.sqrt(self._q_lat) * e_lat,
           np.sqrt(self._q_lon) * e_lon,
           np.sqrt(self._q_theta) * e_theta,
           np.sqrt(self._r1) * U[k, 0],
           np.sqrt(self._r2) * U[k, 1],
+          np.sqrt(self._acc_r1) * du[0],
+          np.sqrt(self._acc_r2) * du[1],
       ])
     return np.array(r)
 
@@ -537,7 +554,8 @@ class GPMPCBicycleController(BaseController):
     n_u = 2 * self._N
     _, S_list = self._rollout_with_gp_and_jac(x0, U, u_km1_initial, v_km1_initial, gp_block)
 
-    J = np.zeros((5 * self._N, n_u))
+    n_res_per_step = 7
+    J = np.zeros((n_res_per_step * self._N, n_u))
     for k in range(self._N):
       theta_ref = ref_traj[k, 2]
       S_k = S_list[k]  # dx_{k+1}/dU, shape (3, n_u)
@@ -546,12 +564,19 @@ class GPMPCBicycleController(BaseController):
       d_elon = np.cos(theta_ref) * S_k[0] + np.sin(theta_ref) * S_k[1]
       d_etheta = S_k[2]
 
-      row = 5 * k
+      row = n_res_per_step * k
       J[row + 0] = np.sqrt(self._q_lat) * d_elat
       J[row + 1] = np.sqrt(self._q_lon) * d_elon
       J[row + 2] = np.sqrt(self._q_theta) * d_etheta
       J[row + 3, 2 * k] = np.sqrt(self._r1)
       J[row + 4, 2 * k + 1] = np.sqrt(self._r2)
+      # d(du)/dU: +1 at U[k], and -1 at U[k-1] for k>=1 (k=0's u_prev is the
+      # fixed u_km1_initial, a constant -- no derivative w.r.t. U).
+      J[row + 5, 2 * k] = np.sqrt(self._acc_r1)
+      J[row + 6, 2 * k + 1] = np.sqrt(self._acc_r2)
+      if k > 0:
+        J[row + 5, 2 * (k - 1)] = -np.sqrt(self._acc_r1)
+        J[row + 6, 2 * (k - 1) + 1] = -np.sqrt(self._acc_r2)
     return J
 
   def _solve_mpc(self, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block):
@@ -561,6 +586,16 @@ class GPMPCBicycleController(BaseController):
       U0 = np.tile(u_km1_initial, self._N)
     lb = np.tile([self._v_bounds[0], self._psi_bounds[0]], self._N)
     ub = np.tile([self._v_bounds[1], self._psi_bounds[1]], self._N)
+
+    # Hard acceleration bound at k=0 only (see _lin_acc_max/_ang_acc_max
+    # docstring in __init__): u_km1_initial is a fixed constant here, so
+    # this is a true box bound, matching casadi_path_planners.cpp's
+    # previous_vel +/- acc_max*DT treatment of the first step.
+    lb[0] = max(lb[0], u_km1_initial[0] - self._lin_acc_max * self._dt)
+    ub[0] = min(ub[0], u_km1_initial[0] + self._lin_acc_max * self._dt)
+    lb[1] = max(lb[1], u_km1_initial[1] - self._ang_acc_max * self._dt)
+    ub[1] = min(ub[1], u_km1_initial[1] + self._ang_acc_max * self._dt)
+
     U0 = np.clip(U0, lb, ub)
 
     result = least_squares(
@@ -582,10 +617,7 @@ class GPMPCBicycleController(BaseController):
 
     ref = np.zeros((self._N, 3))
     for j in range(1, self._N + 1):
-      target_s = j * v * self._dt
-      offset = int(np.searchsorted(cum_arc, target_s))
-      idx = min(nearest_idx + offset, len(path_poses) - 1)
-      ref[j - 1] = [xs[idx], ys[idx], yaws[idx]]
+      ref[j - 1] = [xs[j-1], ys[j-1], yaws[j-1]]
     return ref
 
   def _nearest_index(self, path_msg, rx, ry):
@@ -601,22 +633,21 @@ class GPMPCBicycleController(BaseController):
                       linear_vel=None, angular_vel=None) -> Twist:
     t_0 = time.perf_counter()
     command = Twist()
-    if ref_vel < 0.1:
-      return command
 
     rx = pose_msg.pose.pose.position.x
     ry = pose_msg.pose.pose.position.y
     robot_yaw = yaw_from_quaternion(pose_msg.pose.pose.orientation)
     x0 = np.array([rx, ry, robot_yaw])
 
+    v = np.sqrt(linear_vel.x**2 + linear_vel.y**2 + linear_vel.z**2)
     nearest_idx = self._nearest_index(path_msg, rx, ry)
-    v = ref_vel
     reference_trajectory = self._build_reference_trajectory(path_msg, nearest_idx, v)
 
+    
     u_km1 = self._u_km1 if self._u_km1 is not None else np.array([v, 0.0])
     v_km1_meas = self._v_km1_meas if self._v_km1_meas is not None else u_km1
 
-    self.logger.debug(
+    self.logger.info(
         f"[gp_mpc] cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
         f"vertex={sid} gp_active={self._gp_hyperparams is not None}")
 

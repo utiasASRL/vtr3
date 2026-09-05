@@ -27,17 +27,25 @@
     command_topic: /col_mustard/cmd_vel
 
     controller_params:
-      dt: 0.1
+      dt: 0.25
       L: 0.65
       N: 15
       alpha_v: 0.4
       alpha_psi: 0.9
 
-      q_lat: 5.0
-      q_lon: 5.0
-      q_theta: 0.5
+      # Cost weights and limits matched to the "forward" block of the
+      # production C++ bicycle MPC for this robot (see ouster_hunter_default.yaml,
+      # path_planning.mpc / path_planning.mpc.forward), which shares this
+      # controller's wheelbase (L=0.65) and bicycle model.
+      q_lat: 10.0
+      q_lon: 4.0
+      q_theta: 7.0
       r1: 0.0
-      r2: 0.0
+      r2: 3.0
+      acc_r1: 4.0
+      acc_r2: 40.0
+      lin_acc_max: 0.5   # [m/s^2], matched to bicycle_mpc's max_lin_acc
+      ang_acc_max: 0.89  # [rad/s^2], matched to bicycle_mpc's max_ang_acc
       v_bounds: [0.0, 1.5]
       max_steering_angle: 0.46  # [rad], matched to bicycle_mpc's max_ang_vel elsewhere
       max_nfev: 50              # scipy.optimize.least_squares iteration cap, real-time budget
