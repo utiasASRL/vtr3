@@ -61,6 +61,16 @@ Correction interpolate(const Correction& a, const Correction& b, double interp) 
           a.dyaw + interp * (b.dyaw - a.dyaw)};
 }
 
+// Mean of the corrections in a lookupLastRepeatErrors() result, ignoring the
+// majorId of each entry.
+std::optional<Correction> averageCorrections(
+    const std::vector<std::pair<uint32_t, lgmath::se3::Transformation>>& errs) {
+  if (errs.empty()) return std::nullopt;
+  Correction sum;
+  for (const auto& [major_id, T] : errs) sum = sum + Correction::fromTransform(T);
+  return Correction{sum.dx / errs.size(), sum.dy / errs.size(), sum.dyaw / errs.size()};
+}
+
 // Recover TF from correction type above
 lgmath::se3::Transformation toTransform(const Correction& c) {
   Eigen::Matrix3d C_ba = Eigen::Matrix3d::Identity();
@@ -84,11 +94,12 @@ HistoryLookupErrorPredictor::~HistoryLookupErrorPredictor() = default;
 
 std::optional<lgmath::se3::Transformation>
 HistoryLookupErrorPredictor::lookupLastRepeatError(
-    const tactic::VertexId& teach_vid) const {
+    const tactic::VertexId& teach_vid, uint32_t max_major_id) const {
   if (!graph_ || !graph_->contains(teach_vid)) return std::nullopt;
 
   const auto neighbours = graph_->neighbors(teach_vid);
   for (auto it = neighbours.rbegin(); it != neighbours.rend(); ++it) {
+    if (it->majorId() > max_major_id) continue;
     const tactic::EdgeId edge_id(teach_vid, *it);
     if (!graph_->contains(edge_id)) continue;
     const auto edge = graph_->at(edge_id);
@@ -100,23 +111,56 @@ HistoryLookupErrorPredictor::lookupLastRepeatError(
   return std::nullopt;
 }
 
-std::optional<std::pair<uint32_t, lgmath::se3::Transformation>>
-HistoryLookupErrorPredictor::lookupResidualBeforeRun(
-    const tactic::VertexId& teach_vid, std::optional<uint32_t> before_run) const {
-  if (!graph_ || !graph_->contains(teach_vid)) return std::nullopt;
+std::vector<std::pair<uint32_t, lgmath::se3::Transformation>>
+HistoryLookupErrorPredictor::lookupLastRepeatErrors(
+    const tactic::VertexId& teach_vid, int num_repeats) const {
+  std::vector<std::pair<uint32_t, lgmath::se3::Transformation>> errs;
+  if (!graph_ || !graph_->contains(teach_vid)) return errs;
 
-  const auto neighbours = graph_->neighbors(teach_vid);
-  for (auto it = neighbours.rbegin(); it != neighbours.rend(); ++it) {
-    if (before_run.has_value() && it->majorId() >= *before_run) continue;
-    const tactic::EdgeId edge_id(teach_vid, *it);
-    if (!graph_->contains(edge_id)) continue;
-    const auto edge = graph_->at(edge_id);
-    if (!edge->isSpatial()) continue;
-    const auto T = edge->T();
-    return std::make_pair(it->majorId(),
-                          lgmath::se3::Transformation(invert_correction_ ? T.inverse() : T));
+  uint32_t max_major_id = std::numeric_limits<uint32_t>::max();
+  for (int i = 0; i < num_repeats; ++i) {
+    const auto neighbours = graph_->neighbors(teach_vid);
+    std::optional<uint32_t> found_major_id;
+    std::optional<lgmath::se3::Transformation> found_T;
+    for (auto it = neighbours.rbegin(); it != neighbours.rend(); ++it) {
+      if (it->majorId() > max_major_id) continue;
+      const tactic::EdgeId edge_id(teach_vid, *it);
+      if (!graph_->contains(edge_id)) continue;
+      const auto edge = graph_->at(edge_id);
+      if (!edge->isSpatial()) continue;
+      const auto T = edge->T();
+      found_major_id = it->majorId();
+      found_T = lgmath::se3::Transformation(invert_correction_ ? T.inverse() : T);
+      break;
+    }
+    if (!found_major_id.has_value()) break;  // no more prior runs at this vertex
+    errs.emplace_back(*found_major_id, *found_T);
+    if (*found_major_id == 0) break;  // can't go further back
+    max_major_id = *found_major_id - 1;
   }
-  return std::nullopt;
+  return errs;
+}
+
+ErrorTrend HistoryLookupErrorPredictor::classifyTrend(
+    const std::vector<double>& history) {
+  const size_t window = std::min(kTrendWindow, history.size() - 1);
+  if (window < 1) return ErrorTrend::Unknown;
+
+  int improving = 0, worsening = 0;
+  for (size_t i = history.size() - window; i < history.size(); ++i) {
+    const double prev = history[i - 1];
+    const double curr = history[i];
+    const double denom = std::abs(prev) > 1e-9 ? std::abs(prev) : 1e-9;
+    const double rel_change = (curr - prev) / denom;
+    if (rel_change <= -kPlateauRelTol) {
+      ++improving;
+    } else if (rel_change >= kPlateauRelTol) {
+      ++worsening;
+    }
+  }
+  if (improving > 0 && worsening == 0) return ErrorTrend::Improving;
+  if (worsening > 0 && improving == 0) return ErrorTrend::Worsening;
+  return ErrorTrend::Plateaued;
 }
 
 std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
@@ -134,6 +178,25 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
               curr_sid] = getChainInfo(*chain);
 
 
+  const tactic::VertexId curr_vid = chain->sequence()[curr_sid];
+  if (!current_major_id_.has_value() || curr_vid.majorId() != *current_major_id_) {
+    if (repeat_error_count_ > 0) {
+      repeat_mean_error_history_.push_back(repeat_error_sum_ / repeat_error_count_);
+      error_trend_ = classifyTrend(repeat_mean_error_history_);
+      if (error_trend_ == ErrorTrend::Improving || error_trend_ == ErrorTrend::Unknown) {
+        ++active_window_k_;
+      }
+      // Plateaued/Worsening: freeze active_window_k_ at its current value.
+    }
+    repeat_error_sum_ = 0.0;
+    repeat_error_count_ = 0;
+    current_major_id_ = curr_vid.majorId();
+    ++repeat_count_;
+  }
+  const uint32_t max_major_id = *current_major_id_ > 0
+      ? *current_major_id_ - 1
+      : std::numeric_limits<uint32_t>::max();
+
   unsigned last_sid = curr_sid;
   for (size_t i = 0; i < reference_poses.size(); ++i) {
     const lgmath::se3::Transformation T_wr = T_w_p * reference_poses[i];
@@ -148,21 +211,30 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     const tactic::VertexId start_vid = chain->sequence()[segment.start_sid];
     const tactic::VertexId end_vid = chain->sequence()[segment.end_sid];
 
-    const auto err_start = lookupLastRepeatError(start_vid);
-    const auto err_end = lookupLastRepeatError(end_vid);
+    std::optional<Correction> err_start, err_end;
+    if (mode_ == HistoryLookupMode::Accumulating) {
+      err_start = averageCorrections(lookupLastRepeatErrors(start_vid, active_window_k_));
+      err_end = averageCorrections(lookupLastRepeatErrors(end_vid, active_window_k_));
+    } else {
+      const auto T_start = lookupLastRepeatError(start_vid, max_major_id);
+      const auto T_end = lookupLastRepeatError(end_vid, max_major_id);
+      if (T_start.has_value()) err_start = Correction::fromTransform(*T_start);
+      if (T_end.has_value()) err_end = Correction::fromTransform(*T_end);
+    }
 
     std::optional<Correction> err;
     if (err_start.has_value() && err_end.has_value()) {
-      err = interpolate(Correction::fromTransform(*err_start),
-                        Correction::fromTransform(*err_end), interp);
+      err = interpolate(*err_start, *err_end, interp);
     } else if (err_start.has_value()) {
-      err = Correction::fromTransform(*err_start);
+      err = err_start;
     } else if (err_end.has_value()) {
-      err = Correction::fromTransform(*err_end);
+      err = err_end;
     }
     if (!err.has_value()) continue;  // cold start: no prior repeat here yet
 
     corrections[i] = {err->dx, err->dy, err->dyaw};
+    repeat_error_sum_ += std::hypot(err->dx, err->dy);
+    ++repeat_error_count_;
     if (apply_correction) {
       reference_poses[i] = applyPoseCorrection(reference_poses[i], err->dx, err->dy, err->dyaw);
     }
