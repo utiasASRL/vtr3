@@ -50,11 +50,17 @@
       max_steering_angle: 0.46  # [rad], matched to bicycle_mpc's max_ang_vel elsewhere
       max_nfev: 50              # scipy.optimize.least_squares iteration cap, real-time budget
 
-      # Local-GP-window / vertex-binning (Ostafew et al. 2014/2016) -- see
-      # gp_mpc.py's module docstring for the derivation of these defaults.
+      # Local-GP-window / (vertex, velocity)-binning (Ostafew et al. 2014/2016)
+      # -- see gp_mpc.py's module docstring for the derivation of these defaults.
       n_local: 50
       c_vertex: 5
       c_bin: 4
+      bin_resolution: 0.1  # [m/s] commanded-velocity bin width for the binning key
+      # Minimum measured linear velocity [m/s] required to log a training row --
+      # guards against learning from near-zero-displacement rows collected
+      # while the deadman switch is inactive (commanded velocity nonzero but
+      # the robot isn't actually moving).
+      min_vel: 0.2
 
       # Reused across runs: hyperparameters written by __del__() on the
       # previous run's shutdown are read back in __init__() on this one,

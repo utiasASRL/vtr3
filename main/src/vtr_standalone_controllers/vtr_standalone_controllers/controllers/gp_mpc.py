@@ -251,6 +251,15 @@ class GPMPCBicycleController(BaseController):
     # Commanded-velocity bin width [m/s] for the binning key -- see velocity_bin().
     # Matches bicycle_mpc_disturbance_model_path_tracker.cpp's dist_model.bin_resolution.
     self._bin_resolution = params.get("bin_resolution", 0.1)
+    # Minimum MEASURED linear velocity [m/s] required to log a training row.
+    # Guards against contaminating the GP with near-zero-displacement rows
+    # collected while the deadman switch is inactive (commanded velocity
+    # nonzero and ramping, but the robot isn't actually moving) -- observed
+    # in practice as a large, spurious learned x-disturbance at low vertex
+    # IDs. Gated on measured speed (v in compute_command), not commanded,
+    # since commanded velocity is exactly what stays nonzero in that failure
+    # mode.
+    self._min_vel = params.get("min_vel", 0.05)
 
     self._gp_param_path = params.get("gp_param_path", "")
     self._data_path = params.get("gp_data_path", "")
@@ -290,7 +299,7 @@ class GPMPCBicycleController(BaseController):
         f"[gp_mpc] init: gp_param_path='{self._gp_param_path}' "
         f"gp_data_path='{self._data_path}' n_local={self._n_local} "
         f"c_vertex={self._c_vertex} c_bin={self._c_bin} bin_resolution={self._bin_resolution} "
-        f"disable_gp={self._disable_gp}")
+        f"min_vel={self._min_vel} disable_gp={self._disable_gp}")
 
     self._load_gp_from_previous_run()
     self._fit_gp_from_data()
@@ -822,9 +831,13 @@ class GPMPCBicycleController(BaseController):
     applied_disturbance = self.compute_gp_predicted_disturbance(gp_block, query_a_applied)
     self.logger.info(f"[gp_mpc] first-step GP disturbance: {applied_disturbance}")
 
-    if self._x_km1 is not None:
+    if self._x_km1 is not None and v >= self._min_vel:
       self._log_training_row(sid, self._x_km1, v_km1_meas, u_km1,
                               self._u_km2 if self._u_km2 is not None else u_km1, x0)
+    elif self._x_km1 is not None:
+      self.logger.debug(
+          f"[gp_mpc] skipping training row -- measured v={v:.3f} < min_vel={self._min_vel} "
+          f"(likely deadman inactive / stationary)")
 
     self._x_km1 = x0
     self._u_km2 = self._u_km1
