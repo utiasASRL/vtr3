@@ -131,17 +131,23 @@ def gp_predict_mean_and_grad_batched(a_query, A_ell_stack, sq_norms_stack, valid
   _precompute_gp_block), not per query, since A_local/length_scales are
   constant across all rollout steps and solver iterations within one solve.
   """
+  # Plain broadcasted elementwise ops throughout (no einsum/@) -- these arrays
+  # are tiny (n_dims=3, n_local<=~50, input_size=9), so BLAS/einsum dispatch
+  # overhead dominates actual FLOPs; this matters a lot on weak-single-core /
+  # reference-BLAS platforms (e.g. Jetson) where that overhead is much larger
+  # than on a desktop with OpenBLAS/MKL.
   # q_ell_stack, k_star_stack: (n_dims, n_local)
   q_ell_stack = a_query[None, :] / length_scales_stack
   q_sq_norms = np.sum(q_ell_stack ** 2, axis=1)
-  cross = np.einsum('dnp,dp->dn', A_ell_stack, q_ell_stack)
+  # cross[d, n] = sum_p A_ell_stack[d, n, p] * q_ell_stack[d, p]
+  cross = np.sum(A_ell_stack * q_ell_stack[:, None, :], axis=2)
   k_star_stack = (sigma_f2_stack[:, None]
                   * np.exp(-0.5 * (q_sq_norms[:, None] + sq_norms_stack - 2 * cross))
                   * valid_mask[None, :])
-  mean = np.einsum('dn,dn->d', k_star_stack, alpha_stack)
+  mean = np.sum(k_star_stack * alpha_stack, axis=1)
   weights = alpha_stack * k_star_stack  # (n_dims, n_local)
   # (A_ell_stack - q_ell_stack[:, None, :]): (n_dims, n_local, p)
-  grad = np.einsum('dn,dnp->dp', weights, A_ell_stack - q_ell_stack[:, None, :]) / length_scales_stack
+  grad = np.sum(weights[:, :, None] * (A_ell_stack - q_ell_stack[:, None, :]), axis=1) / length_scales_stack
   return mean, grad
 
 
