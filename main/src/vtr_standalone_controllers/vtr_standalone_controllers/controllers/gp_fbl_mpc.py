@@ -72,12 +72,12 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
   def _load_gp_from_previous_run(self):
     if not self._gp_param_path or not os.path.exists(self._gp_param_path):
-      self.logger.debug(
+      self.logger.info(
           f"[gp_fbl_mpc] no previous GP params to load "
           f"(gp_param_path='{self._gp_param_path}')")
       return
     if not self._data_path or not os.path.exists(self._data_path):
-      self.logger.debug(
+      self.logger.info(
           f"[gp_fbl_mpc] no training data to load previous GP against "
           f"(gp_data_path='{self._data_path}')")
       return
@@ -87,7 +87,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
     df = pd.read_csv(self._data_path)
     if df.empty:
-      self.logger.debug("[gp_fbl_mpc] training data file is empty, skipping previous-GP load")
+      self.logger.info("[gp_fbl_mpc] training data file is empty, skipping previous-GP load")
       return
 
     X,  y = self._reconstruct_target(df)
@@ -139,7 +139,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     self._sid = sid
     self._linear_vel = linear_vel
     self._angular_vel = angular_vel
-    self.logger.debug(
+    self.logger.info(
         f"[gp_fbl_mpc] sid={sid} linear_vel={linear_vel} angular_vel={angular_vel}")
 
     rx = pose_msg.pose.pose.position.x
@@ -154,7 +154,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     ref_pose = path_msg.poses[nearest_idx].pose
     ref_x, ref_y = ref_pose.position.x, ref_pose.position.y
     ref_yaw = yaw_from_quaternion(ref_pose.orientation)
-    self.logger.debug(
+    self.logger.info(
         f"[gp_fbl_mpc] ref=({ref_x:.3f}, {ref_y:.3f}, {np.degrees(ref_yaw):.1f}deg) "
         f"cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
         f"delta_l={delta_l:.3f} delta_h={np.degrees(delta_h):.1f}deg "
@@ -178,7 +178,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
     if self._gp_models is not None:
         first_step_disturbance = self.compute_gp_predicted_disturbance(self._z, v_km1, nu_k, nu_km1)
-        self.logger.debug(f"[gp_fbl_mpc] first-step GP disturbance: {first_step_disturbance}")
+        self.logger.info(f"[gp_fbl_mpc] first-step GP disturbance: {first_step_disturbance}")
 
     if self._z_km1m1 is not None:
         self._log_gp_training_row(self._z_km1m1, v_km1, nu_k, nu_km1, self._z)
@@ -258,14 +258,14 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     observed_residual = z_km1 - z_nominal
 
     if self._gp_models is None:
-      self.logger.debug(
+      self.logger.info(
           f"[gp_fbl_mpc] observed_residual={observed_residual} (no GP model yet -- "
           f"nothing to compare against)")
       return
 
     predicted_residual = self.compute_gp_predicted_disturbance(z_km1m1, v_km1, nu_k, nu_km1)
     prediction_error = observed_residual - predicted_residual
-    self.logger.debug(
+    self.logger.info(
         f"[gp_fbl_mpc] GP prediction check: predicted_residual={predicted_residual} "
         f"observed_residual={observed_residual} prediction_error={prediction_error}")
 
@@ -287,10 +287,10 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
   def _write_gp_metrics(self):
     if self._gp_metric_count == 0:
-      self.logger.debug("[gp_fbl_mpc] no GP prediction-error samples collected, skipping metrics write")
+      self.logger.info("[gp_fbl_mpc] no GP prediction-error samples collected, skipping metrics write")
       return
     if not self._metrics_path:
-      self.logger.debug("[gp_fbl_mpc] gp_metrics_path not set, skipping metrics write")
+      self.logger.info("[gp_fbl_mpc] gp_metrics_path not set, skipping metrics write")
       return
 
     mae, rmse = self._compute_gp_metrics()
@@ -314,12 +314,12 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
         "z_km1_p1[1]": z_km1[1],
     }
     self._data_rows.append(row)
-    self.logger.debug(
+    self.logger.info(
         f"[gp_fbl_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
 
   def _write_gp_training_data(self):
     if not self._data_rows or not self._data_path:
-      self.logger.debug(
+      self.logger.info(
           f"[gp_fbl_mpc] nothing to write "
           f"(pending_rows={len(self._data_rows)}, gp_data_path='{self._data_path}')")
       return
@@ -337,11 +337,11 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
 
   def _fit_gp_from_data(self):
     if not self._data_path or not os.path.exists(self._data_path):
-      self.logger.debug(
+      self.logger.info(
           f"[gp_fbl_mpc] skipping GP fit -- no data file at '{self._data_path}'")
       return
     if self._disable_gp:
-      self.logger.debug("[gp_fbl_mpc] skipping GP fit -- disable_gp is set")
+      self.logger.info("[gp_fbl_mpc] skipping GP fit -- disable_gp is set")
       return
 
     df = pd.read_csv(self._data_path)
