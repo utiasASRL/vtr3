@@ -330,6 +330,13 @@ class GPMPCBicycleController(BaseController):
         "x0_x", "x0_y", "x0_yaw",
         "odom_x", "odom_y", "odom_yaw",
         "pred_next_x", "pred_next_y", "pred_next_yaw",
+        # Raw ingredients of pred_next (x0, u_k, u_km1, disturbance), logged
+        # separately so pred_next can be recomputed offline under different
+        # alpha_v/alpha_psi (or with the disturbance zeroed out) without
+        # re-running the robot -- see scripts/plot_pose_trajectory.py's
+        # --alpha-v override.
+        "u_k_v", "u_k_psi", "u_km1_v", "u_km1_psi",
+        "disturbance_x", "disturbance_y", "disturbance_yaw",
     ])
     self.logger.info(f"[gp_mpc] pose trajectory log: '{pose_log_path}'")
 
@@ -873,6 +880,8 @@ class GPMPCBicycleController(BaseController):
         rx, ry, robot_yaw,
         odom_x, odom_y, odom_yaw,
         pred_next[0], pred_next[1], pred_next[2],
+        float(u_k[0]), float(u_k[1]), float(u_km1[0]), float(u_km1[1]),
+        float(applied_disturbance[0]), float(applied_disturbance[1]), float(applied_disturbance[2]),
     )
 
     same_vertex = self._x_km1 is not None and sid == self._sid_km1
