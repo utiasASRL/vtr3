@@ -345,6 +345,12 @@ class GPMPCBicycleController(BaseController):
         # --alpha-v override.
         "u_k_v", "u_k_psi", "u_km1_v", "u_km1_psi",
         "disturbance_x", "disturbance_y", "disturbance_yaw",
+        # GP_INPUTS' v_k_m1 (measured previous velocity, distinct from
+        # u_km1_v/psi which are commanded) and the k=0 lag-blend velocity
+        # actually used by nominal_kinematic_model this cycle -- logged so a
+        # run can directly confirm these differ from u_km1_v during e.g. a
+        # deadman-inactive stretch, rather than just inferring it.
+        "v_km1_meas_v", "v_km1_meas_psi", "u_km1_blend_v",
     ])
     self.logger.info(f"[gp_mpc] pose trajectory log: '{pose_log_path}'")
 
@@ -659,14 +665,20 @@ class GPMPCBicycleController(BaseController):
 
   # MPC: rollout, residuals, solve (scipy.optimize.least_squares)
 
-  def _rollout_with_gp(self, x0, U, u_km1_initial, v_km1_initial, gp_block):
+  def _rollout_with_gp(self, x0, U, u_km1_initial, v_km1_initial, gp_block, u_km1_blend=None):
     xs = [x0]
     x = x0
     u_prev = u_km1_initial
     v_prev = v_km1_initial
     for k in range(self._N):
       u_k = U[k]
-      x_nom = nominal_kinematic_model(x, u_k, u_prev, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
+      # At k=0, u_km1_blend (measured v, commanded psi) is used ONLY for the
+      # nominal model's lag blend -- weighted_v should reflect the vehicle's
+      # actual settled velocity from last cycle, not the commanded one (see
+      # compute_command). The GP query below still uses u_prev (commanded),
+      # matching Ostafew's ak=(xk, vk-1, uk, uk-1) with uk-1 as commanded.
+      u_blend = u_km1_blend if (k == 0 and u_km1_blend is not None) else u_prev
+      x_nom = nominal_kinematic_model(x, u_k, u_blend, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
       query_a = np.concatenate([x, v_prev, u_k, u_prev])
       g = self.compute_gp_predicted_disturbance(gp_block, query_a)
       x = x_nom + g
@@ -675,7 +687,7 @@ class GPMPCBicycleController(BaseController):
       u_prev = u_k
     return np.array(xs)
 
-  def _rollout_with_gp_and_jac(self, x0, U, u_km1_initial, v_km1_initial, gp_block):
+  def _rollout_with_gp_and_jac(self, x0, U, u_km1_initial, v_km1_initial, gp_block, u_km1_blend=None):
     n_u = 2 * self._N
     xs = [x0]
     S_list = []  # S_list[k] = dx_{k+1}/dU, k=0..N-1
@@ -691,8 +703,15 @@ class GPMPCBicycleController(BaseController):
       S_u_k = np.zeros((2, n_u))
       S_u_k[:, 2 * k:2 * k + 2] = np.eye(2)
 
+      # See _rollout_with_gp's comment: u_km1_blend only replaces u_prev in
+      # the nominal-model call at k=0, and since u_km1_blend is a constant
+      # (not a decision variable), its Jacobian contribution is zero --
+      # df_dukm1 computed here is simply unused for k=0 (S_u_prev is all-zero
+      # at k=0 already, so the chain-rule term df_dukm1 @ S_u_prev vanishes
+      # regardless of which u_prev df_dukm1 was evaluated at).
+      u_blend = u_km1_blend if (k == 0 and u_km1_blend is not None) else u_prev
       x_nom, df_dx, df_du, df_dukm1 = nominal_kinematic_model_and_jac(
-          x, u_k, u_prev, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
+          x, u_k, u_blend, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
       query_a = np.concatenate([x, v_prev, u_k, u_prev])
       g, dg_da = self.compute_gp_predicted_disturbance_and_jac(gp_block, query_a)
       # dg/d(query_a) split by query_a's 4 concatenated blocks: x(3), v_prev(2), u_k(2), u_prev(2).
@@ -714,9 +733,9 @@ class GPMPCBicycleController(BaseController):
 
     return np.array(xs), S_list
 
-  def _residuals(self, U_flat, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block):
+  def _residuals(self, U_flat, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block, u_km1_blend=None):
     U = U_flat.reshape(self._N, 2)
-    xs = self._rollout_with_gp(x0, U, u_km1_initial, v_km1_initial, gp_block)
+    xs = self._rollout_with_gp(x0, U, u_km1_initial, v_km1_initial, gp_block, u_km1_blend)
 
     r = []
     for k in range(self._N):
@@ -744,10 +763,10 @@ class GPMPCBicycleController(BaseController):
       ])
     return np.array(r)
 
-  def _residuals_jac(self, U_flat, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block):
+  def _residuals_jac(self, U_flat, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block, u_km1_blend=None):
     U = U_flat.reshape(self._N, 2)
     n_u = 2 * self._N
-    _, S_list = self._rollout_with_gp_and_jac(x0, U, u_km1_initial, v_km1_initial, gp_block)
+    _, S_list = self._rollout_with_gp_and_jac(x0, U, u_km1_initial, v_km1_initial, gp_block, u_km1_blend)
 
     n_res_per_step = 7
     J = np.zeros((n_res_per_step * self._N, n_u))
@@ -774,7 +793,7 @@ class GPMPCBicycleController(BaseController):
         J[row + 6, 2 * (k - 1) + 1] = -np.sqrt(self._acc_r2)
     return J
 
-  def _solve_mpc(self, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block):
+  def _solve_mpc(self, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block, u_km1_blend=None):
     if self._U_prev is not None:
       U0 = self._U_prev.flatten()
     else:
@@ -795,7 +814,7 @@ class GPMPCBicycleController(BaseController):
 
     result = least_squares(
         self._residuals, U0, jac=self._residuals_jac, method="trf", bounds=(lb, ub),
-        args=(x0, ref_traj, u_km1_initial, v_km1_initial, gp_block),
+        args=(x0, ref_traj, u_km1_initial, v_km1_initial, gp_block, u_km1_blend),
         max_nfev=self._max_nfev,
     )
     return result.x.reshape(self._N, 2)
@@ -852,6 +871,13 @@ class GPMPCBicycleController(BaseController):
     # a deadman-inactive stretch (v, w measured here are the real fix).
     v_km1_meas = self._v_km1_meas if self._v_km1_meas is not None else np.array([v, w])
 
+    # For the nominal model's k=0 lag blend ONLY (not the GP's u_k_m1 query,
+    # nor the accel-bound anchor -- see _rollout_with_gp's u_km1_blend
+    # comment): use the actually-measured linear velocity for "last cycle's
+    # settled velocity" rather than the commanded one (there's no direct
+    # steering-angle sensor, so psi stays commanded/u_km1's own value).
+    u_km1_blend = np.array([v, u_km1[1]])
+
     self.logger.info(
         f"[gp_mpc] cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
         f"vertex={sid} gp_active={self._gp_hyperparams is not None}")
@@ -866,7 +892,7 @@ class GPMPCBicycleController(BaseController):
     # -- reset here so "GPEvalInSolve" below reflects only this solve's calls.
     self._gp_eval_time_accum = 0.0
     t_solve = time.perf_counter()
-    U = self._solve_mpc(x0, reference_trajectory, u_km1, v_km1_meas, gp_block)
+    U = self._solve_mpc(x0, reference_trajectory, u_km1, v_km1_meas, gp_block, u_km1_blend)
     self._timing_logger.log("SolveMPC", time.perf_counter() - t_solve)
     self._timing_logger.log("GPEvalInSolve", self._gp_eval_time_accum)
     u_k = U[0]
@@ -886,7 +912,7 @@ class GPMPCBicycleController(BaseController):
     # comparison against the real next x0/odom can be zoomed into a single
     # step. See scripts/plot_pose_trajectory.py.
     pred_next = nominal_kinematic_model(
-        x0, u_k, u_km1, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase) + applied_disturbance
+        x0, u_k, u_km1_blend, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase) + applied_disturbance
     if odometry_pose is not None:
       odom_x = odometry_pose.position.x
       odom_y = odometry_pose.position.y
@@ -900,6 +926,7 @@ class GPMPCBicycleController(BaseController):
         pred_next[0], pred_next[1], pred_next[2],
         float(u_k[0]), float(u_k[1]), float(u_km1[0]), float(u_km1[1]),
         float(applied_disturbance[0]), float(applied_disturbance[1]), float(applied_disturbance[2]),
+        float(v_km1_meas[0]), float(v_km1_meas[1]), float(u_km1_blend[0]),
     )
 
     same_vertex = self._x_km1 is not None and sid == self._sid_km1
