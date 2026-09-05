@@ -311,18 +311,46 @@ class GPMPCBicycleController(BaseController):
     self._gp_block_cache = {}
     self._data_rows = []  # buffered training rows, flushed to self._data_path
 
-    self._x_km1 = None      # x_k from the previous cycle, to pair with this cycle's observed x_k -> training example
-    # vertex_id x_k_m1 was measured relative to. x_k[0]/x_k[1] are trunk-vertex-relative
-    # (reset to ~0 at each vertex the robot passes), so pairing self._x_km1 against this
-    # cycle's x0 as one continuous-frame transition is only valid when the trunk vertex
-    # hasn't changed in between -- otherwise nominal_kinematic_model's prediction (made in
-    # the OLD vertex's frame) is compared against x0 (in the NEW vertex's frame), producing
-    # a large spurious residual with no relation to real robot dynamics. See compute_command's
-    # sid != self._sid_km1 check before logging a training row.
-    self._sid_km1 = None
+    # Fixed n_local-sized, all-invalid gp_block -- returned by _precompute_gp_block
+    # whenever there's no real cached block (GP unfit, disabled, or a cache
+    # miss), instead of None. gp_predict_mean_and_grad_batched multiplies every
+    # k_star term by valid_mask, so an all-zero valid_mask predicts exactly
+    # zero disturbance regardless of A_ell_stack/alpha_stack content -- but it
+    # runs through the SAME O(n_local) batched call as a real block, rather
+    # than a separate near-zero-cost early-return. Keeps per-cycle MPC solve
+    # time constant across the GP's whole lifecycle (before any fit exists,
+    # while disabled, and at steady state), instead of cheap-until-first-fit
+    # then suddenly paying the real cost once a block gets cached.
+    self._default_gp_block = {
+        "valid_mask": np.zeros(self._n_local),
+        "length_scales_stack": np.ones((len(GP_DIM_NAMES), N_GP_INPUTS)),
+        "sigma_f2_stack": np.zeros(len(GP_DIM_NAMES)),
+        "alpha_stack": np.zeros((len(GP_DIM_NAMES), self._n_local)),
+        "A_ell_stack": np.zeros((len(GP_DIM_NAMES), self._n_local, N_GP_INPUTS)),
+        "sq_norms_stack": np.zeros((len(GP_DIM_NAMES), self._n_local)),
+    }
+
     self._u_km1 = None      # control applied last cycle
-    self._u_km2 = None      # control applied two cycles ago (the "u_k_m1" for the u_km1 transition)
-    self._v_km1_meas = None  # measured velocity from the previous cycle, for GP_INPUTS' v_k_m1
+    self._v_km1_meas = None  # measured velocity from the previous cycle, for u_km1_blend
+
+    # Rolling history of (timestamp, vertex_id, x0, u_k, u_km1, v_km1_meas) tuples, one
+    # appended per cycle, used ONLY to build training rows spaced ~self._dt apart in real
+    # elapsed time -- NOT self._dt/cycle-count apart. The control loop itself runs at
+    # control_period_ms (~0.1s here), far faster than self._dt (0.25s, deliberately kept
+    # matching the cadence the rest of the GP/disturbance pipeline's data was collected
+    # at -- see nominal_kinematic_model's dt param). Pairing x_k straight from consecutive
+    # 0.1s-apart cycles against a model that assumes 0.25s of elapsed motion made the
+    # nominal model overpredict forward displacement by ~2.5x every single training row,
+    # which the GP then "learned" as a large, spurious, roughly velocity-proportional
+    # negative x-disturbance -- see scripts/resample_training_data.py's docstring for the
+    # full derivation (confirmed directly against logged timestamps: measured control loop
+    # dt was ~0.1s dead on, matching control_period_ms, not self._dt). _log_training_row is
+    # now built from this buffer by interpolating the pose ~self._dt seconds before now,
+    # instead of from whatever the immediately preceding cycle happened to be.
+    self._history = []
+    # Seconds of history to retain -- a little more than self._dt so there's always a
+    # bracketing pair to interpolate between; trimmed each cycle in compute_command.
+    self._history_horizon = self._dt + 1.0
     # Accumulates time spent inside compute_gp_predicted_disturbance(_and_jac)
     # across one _solve_mpc call, for the "GPEval" timing-log breakdown --
     # reset at the start of each _solve_mpc, read/logged in compute_command.
@@ -472,13 +500,16 @@ class GPMPCBicycleController(BaseController):
     in the timing log). All (vertex_id, vbin) blocks are built ONLY in bulk
     by _warm_gp_block_cache, which runs at init/after each refit. A miss
     here means the vertex/vbin has no exact-fit cached block (not enough
-    accumulated data yet, or (2*c_vertex+1)*c_bin > n_local for this key)
-    -- in either case the correct behavior is "no GP correction available
-    this cycle", not a live recompute.
+    accumulated data yet, or (2*c_vertex+1)*c_bin > n_local for this key) --
+    in either case the correct behavior is "no GP correction available this
+    cycle", returned as _default_gp_block (all-invalid valid_mask, same
+    n_local shape as a real block) rather than None, so the downstream
+    gp_predict_mean_and_grad_batched call -- and therefore per-cycle MPC
+    solve time -- costs the same whether or not a real block is cached.
     """
     if self._gp_hyperparams is None or self._disable_gp:
-      return None
-    return self._gp_block_cache.get((vertex_id, vbin))
+      return self._default_gp_block
+    return self._gp_block_cache.get((vertex_id, vbin), self._default_gp_block)
 
   def _warm_gp_block_cache(self):
     """Precompute gp_blocks for every known (vertex_id, vbin) key, in bulk,
@@ -644,6 +675,39 @@ class GPMPCBicycleController(BaseController):
     self._data_rows.append(row)
     if self._verbose_logging:
       self.logger.info(f"[gp_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
+
+  def _history_lookup(self, t_target, vertex_id):
+    """Finds the (vertex_id, x, u_k, u_km1, v_km1) history entry closest to
+    t_target, linearly interpolating x between the bracketing pair of
+    entries -- mirrors scripts/resample_training_data.py's
+    interpolate_pose_at, but against the live self._history buffer instead
+    of an already-flushed CSV. Returns None if t_target falls before the
+    buffer's start, after its end, or the bracketing pair straddles a
+    vertex_id change (x[0]/x[1] are trunk-vertex-relative, so interpolating
+    across a vertex boundary would mix local frames -- same guard
+    compute_command already applied to the old single-prior-cycle scheme).
+    u_k/u_km1/v_km1 are taken from the entry immediately AT-or-before
+    t_target (not interpolated -- they're discrete commanded/measured
+    values, not a continuous pose)."""
+    hist = self._history
+    if not hist or t_target < hist[0][0] or t_target > hist[-1][0]:
+      return None
+    j = 0
+    while j + 1 < len(hist) and hist[j + 1][0] <= t_target:
+      j += 1
+    if j + 1 >= len(hist):
+      return None
+    t0, vid0, x0, u_k0, u_km1_0, v_km1_0 = hist[j]
+    t1, vid1, x1, _, _, _ = hist[j + 1]
+    if vid0 != vertex_id or vid1 != vertex_id:
+      return None
+    if t1 <= t0:
+      return None
+    frac = (t_target - t0) / (t1 - t0)
+    dyaw = np.arctan2(np.sin(x1[2] - x0[2]), np.cos(x1[2] - x0[2]))
+    x_interp = x0 + frac * (x1 - x0)
+    x_interp[2] = x0[2] + frac * dyaw
+    return x_interp, u_k0, u_km1_0, v_km1_0
 
   def _write_gp_training_data(self):
     if not self._data_rows or not self._data_path:
@@ -944,26 +1008,33 @@ class GPMPCBicycleController(BaseController):
         float(v_km1_meas[0]), float(v_km1_meas[1]), float(u_km1_blend[0]),
     )
 
-    same_vertex = self._x_km1 is not None and sid == self._sid_km1
-    if same_vertex and v >= self._min_vel:
-      self._log_training_row(sid, self._x_km1, v_km1_meas, u_km1,
-                              self._u_km2 if self._u_km2 is not None else u_km1, x0)
-    elif self._x_km1 is not None and not same_vertex:
-      # x_k[0]/x_k[1] are trunk-vertex-relative -- a vertex change between self._x_km1's
-      # cycle and this one means x_km1 and x0 are expressed in different local frames, so
-      # nominal_kinematic_model's single-frame prediction would be spuriously wrong for
-      # this transition (see _sid_km1's docstring). Skip logging rather than poison the GP.
-      self.logger.debug(
-          f"[gp_mpc] skipping training row -- vertex changed {self._sid_km1}->{sid} "
-          f"mid-transition, x_km1/x0 are in different local frames")
-    elif self._x_km1 is not None:
+    # Training rows are built from a lookback of ~self._dt seconds against
+    # self._history (see _history_lookup's docstring for why: pairing x_k
+    # straight from consecutive ~0.1s control cycles against a model that
+    # assumes 0.25s of motion made the nominal model systematically
+    # overpredict displacement). now_t/vertex_id here are the OBSERVED
+    # x_k_p1 side of the pair; the historical x_k/u_k/u_km1/v_km1 side comes
+    # from whatever _history_lookup finds ~self._dt seconds back.
+    now_t = time.time()
+    if v >= self._min_vel:
+      looked_up = self._history_lookup(now_t - self._dt, sid)
+      if looked_up is not None:
+        x_k_hist, u_k_hist, u_km1_hist, v_km1_hist = looked_up
+        self._log_training_row(sid, x_k_hist, v_km1_hist, u_k_hist, u_km1_hist, x0)
+      else:
+        self.logger.debug(
+            f"[gp_mpc] skipping training row -- no {self._dt}s-old history entry "
+            f"for vertex {sid} yet (buffer too short, vertex just changed, or "
+            f"still starting up)")
+    else:
       self.logger.debug(
           f"[gp_mpc] skipping training row -- measured v={v:.3f} < min_vel={self._min_vel} "
           f"(likely deadman inactive / stationary)")
 
-    self._x_km1 = x0
-    self._sid_km1 = sid
-    self._u_km2 = self._u_km1
+    self._history.append((now_t, sid, x0, u_k, u_km1, v_km1_meas))
+    while self._history and now_t - self._history[0][0] > self._history_horizon:
+      self._history.pop(0)
+
     self._u_km1 = u_k
     self._v_km1_meas = np.array([v, w])
     self._U_prev = np.vstack([U[1:], U[-1]])

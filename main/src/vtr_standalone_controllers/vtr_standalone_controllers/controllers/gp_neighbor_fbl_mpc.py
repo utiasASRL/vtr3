@@ -108,6 +108,23 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
     # direct port of that mechanism, vertex-only instead of (vertex, vbin)).
     self._gp_block_cache = {}
 
+    # Fixed n_local-sized, all-invalid gp_block returned by _precompute_gp_block
+    # whenever there's no real cached block (GP unfit, disabled, cache miss)
+    # instead of None -- see gp_mpc.py's identical _default_gp_block for the
+    # reasoning: an all-zero valid_mask predicts exactly zero disturbance but
+    # runs through the same O(n_local) batched call as a real block, keeping
+    # per-call cost constant across the GP's whole lifecycle. Particularly
+    # relevant here since compute_gp_predicted_disturbance is called once per
+    # neighbor in a loop, not just once per cycle.
+    self._default_gp_block = {
+        "valid_mask": np.zeros(self._n_local),
+        "length_scales_stack": np.ones((len(GP_DIM_NAMES), N_GP_INPUTS)),
+        "sigma_f2_stack": np.zeros(len(GP_DIM_NAMES)),
+        "alpha_stack": np.zeros((len(GP_DIM_NAMES), self._n_local)),
+        "A_ell_stack": np.zeros((len(GP_DIM_NAMES), self._n_local, N_GP_INPUTS)),
+        "sq_norms_stack": np.zeros((len(GP_DIM_NAMES), self._n_local)),
+    }
+
     self._z_km1m1 = None  # z_km1 from the previous cycle, to pair with nu_k_m1 -> z_km1 as a training example
     self._data_rows = []  # buffered training rows, flushed to self._data_path in __del__
     self._z_prev_v = None
@@ -222,11 +239,13 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
     _warm_gp_block_cache, which runs at init/after each refit. A miss here
     means the vertex has no exact-fit cached block (not enough accumulated
     data yet, or (2*c_vertex+1)*c_bin > n_local) -- in either case the
-    correct behavior is "no GP correction available this cycle", not a
-    live recompute (see gp_mpc.py's identical _precompute_gp_block)."""
+    correct behavior is "no GP correction available this cycle", returned
+    as _default_gp_block (not None) so the downstream batched predict call
+    -- and therefore per-call cost -- is identical whether or not a real
+    block is cached (see gp_mpc.py's identical _precompute_gp_block)."""
     if self._gp_hyperparams is None or self._disable_gp:
-      return None
-    return self._gp_block_cache.get(vertex_id)
+      return self._default_gp_block
+    return self._gp_block_cache.get(vertex_id, self._default_gp_block)
 
   def _warm_gp_block_cache(self):
     """Precompute gp_blocks for every known vertex, in bulk, at init/after
@@ -247,12 +266,8 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
         f"[gp_neighbor_fbl_mpc] warmed gp_block cache for {n_cached}/{len(self._vertex_bins)} known vertices")
 
   def compute_gp_predicted_disturbance(self, vertex_id, z_km1, v_km1, nu_k, nu_km1):
-    if self._gp_hyperparams is None or self._disable_gp:
-      return None
     query_a = np.array([z_km1[0], z_km1[1], v_km1, nu_k, nu_km1])
     gp_block = self._precompute_gp_block(vertex_id)
-    if gp_block is None:
-      return np.zeros(len(GP_DIM_NAMES))
     return gp_predict_mean_batched(
         query_a, gp_block["A_ell_stack"], gp_block["sq_norms_stack"], gp_block["valid_mask"],
         gp_block["length_scales_stack"], gp_block["sigma_f2_stack"], gp_block["alpha_stack"])
@@ -447,11 +462,15 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
 
         z_next = np.array([eps_l, v * np.sin(eps_h)])
 
-        if self._gp_hyperparams is not None:
-            nu_km1 = u_prev_seq[j - 1] if j > 0 else nu_previously_applied
-            z_d = self.compute_gp_predicted_disturbance(vertex_id, z, v, nu_j, nu_km1)
-            if z_d is not None:
-                z_next = z_next + z_d
+        # Always evaluated (not gated on self._gp_hyperparams), so this
+        # rollout's per-step cost is identical whether or not the GP has
+        # been fit yet -- _precompute_gp_block returns _default_gp_block
+        # (all-invalid valid_mask, predicts exactly zero) in that case,
+        # rather than skipping the call and only paying the real N-1x
+        # per-step cost once a fit exists.
+        nu_km1 = u_prev_seq[j - 1] if j > 0 else nu_previously_applied
+        z_d = self.compute_gp_predicted_disturbance(vertex_id, z, v, nu_j, nu_km1)
+        z_next = z_next + z_d
 
         blocks.append(z_next)
         z = z_next
