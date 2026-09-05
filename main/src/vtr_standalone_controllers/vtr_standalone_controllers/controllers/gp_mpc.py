@@ -243,8 +243,10 @@ class GPMPCBicycleController(BaseController):
     # local window's nearest-n_local trim never actually discards a candidate,
     # so the block is a pure function of vertex_id (+ _vertex_bins content),
     # not of the per-cycle query_a used to rank candidates by distance. See
-    # _precompute_gp_block/_get_local_window. Cleared whenever _vertex_bins
-    # changes (_add_experience).
+    # _precompute_gp_block/_get_local_window. Entries within c_vertex of a
+    # vertex that gets new data are evicted precisely in _add_experience (NOT
+    # a blanket clear -- _add_experience runs every compute_command cycle via
+    # _log_training_row, so clearing everything here would defeat this cache).
     self._gp_block_cache = {}
     self._data_rows = []  # buffered training rows, flushed to self._data_path
 
@@ -278,11 +280,14 @@ class GPMPCBicycleController(BaseController):
       self._vertex_bins[vertex_id] = deque(maxlen=self._c_bin)
     self._vertex_bins[vertex_id].append((a_k, g_hat))
     # New data invalidates any cached gp_block whose pooled window could
-    # include this vertex -- i.e. every vertex within c_vertex of it, not
-    # just vertex_id itself (see _get_local_window's neighbor pooling). A
-    # blanket clear is simpler and cheap relative to the O(n_local^3) solves
-    # it protects against serving stale.
-    self._gp_block_cache.clear()
+    # include this vertex -- i.e. every cached vertex within c_vertex of it,
+    # not just vertex_id itself (see _get_local_window's neighbor pooling).
+    # Precise (not a blanket clear): _log_training_row calls this every
+    # compute_command cycle, so clearing the whole cache here would defeat
+    # _warm_gp_block_cache/_gp_block_cache entirely -- almost every vertex
+    # would miss on almost every cycle regardless of which one moved.
+    for vid in range(vertex_id - self._c_vertex, vertex_id + self._c_vertex + 1):
+      self._gp_block_cache.pop(vid, None)
 
   def _get_local_window(self, vertex_id, query_a):
     pooled_a, pooled_g = [], []
