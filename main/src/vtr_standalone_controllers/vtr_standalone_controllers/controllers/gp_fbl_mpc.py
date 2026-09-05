@@ -130,7 +130,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     self._data_rows = []
 
   def compute_command(self, path_msg, pose_msg, ref_vel=1.0, sid=-1,
-                      linear_vel=None, angular_vel=None) -> Twist:
+                      linear_vel=None, angular_vel=None, odometry_pose=None) -> Twist:
     t_0 = time.perf_counter()
     command = Twist()
     if ref_vel < 0.1:

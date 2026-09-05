@@ -27,5 +27,5 @@ class PassthroughController(BaseController):
   """
 
   def compute_command(self, path_msg, pose_msg, ref_vel=1.0, sid=-1,
-                      linear_vel=None, angular_vel=None) -> Twist:
+                      linear_vel=None, angular_vel=None, odometry_pose=None) -> Twist:
     return Twist()

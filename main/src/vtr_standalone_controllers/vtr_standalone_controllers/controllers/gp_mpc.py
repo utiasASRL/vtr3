@@ -76,7 +76,7 @@ from sklearn.exceptions import ConvergenceWarning
 
 from vtr_standalone_controllers.controllers.fbl_mpc import yaw_from_quaternion
 from vtr_standalone_controllers.controllers.base_controller import (
-    BaseController, TimingLogger, make_timing_log_path,
+    BaseController, TimingLogger, RowLogger, make_timing_log_path,
 )
 
 GP_INPUTS = ["x_k[0]", "x_k[1]", "x_k[2]", "v_k_m1[0]", "v_k_m1[1]",
@@ -84,33 +84,6 @@ GP_INPUTS = ["x_k[0]", "x_k[1]", "x_k[2]", "v_k_m1[0]", "v_k_m1[1]",
 OBSERVED_STATE = ["x_k_p1[0]", "x_k_p1[1]", "x_k_p1[2]"]
 GP_DIM_NAMES = ["x", "y", "yaw"]
 N_GP_INPUTS = len(GP_INPUTS)
-
-
-def corrected_xy_from_pose(pose):
-  """robot_pose_in_path_frame and local_mpc_ref_pose_array are published as
-  tf2::toMsg(Eigen::Affine3d(T.matrix())), i.e. straight from lgmath's raw
-  r_ab_inb() translation (see mpc_common.cpp's tf_to_global, which reads the
-  same accessor) -- NOT the robot/pose's actual (x, y) position in the path
-  frame. For T_ba with a=path, b=robot: r_ab_inb() = -C_ba @ p_r_in_a, a
-  heading-rotated, generally-wrong vector; the correct "robot's position in
-  the path frame" is r_ba_ina() = -C_ba.T @ r_ab_inb() = p_r_in_a (numerically
-  verified: for a robot truly at path-frame (1, 0) facing 90deg, r_ab_inb()
-  reads back ~(0, -1), while this correction reads back (1, 0)).
-
-  Reconstructs C_ba (2D rotation by the message's own yaw -- planar motion,
-  matching yaw_from_quaternion's roll/pitch=0 assumption) from the message's
-  quaternion, then undoes the rotation applied to the published position to
-  recover the true (x, y). Does not touch orientation: yaw itself is
-  unaffected by this bug (rot2vec(C_ba) is not r_ab_inb-dependent).
-  """
-  yaw = yaw_from_quaternion(pose.orientation)
-  cos_t, sin_t = np.cos(yaw), np.sin(yaw)
-  # r_ab_inb (published), rotated by C_ba.T (2D case: C_ba.T = C_ba with -yaw)
-  # to recover r_ba_ina = -C_ba.T @ r_ab_inb.
-  rx_pub, ry_pub = pose.position.x, pose.position.y
-  x = -(cos_t * rx_pub + sin_t * ry_pub)
-  y = -(-sin_t * rx_pub + cos_t * ry_pub)
-  return x, y, yaw
 
 
 def velocity_bin(v_cmd, bin_resolution):
@@ -343,6 +316,22 @@ class GPMPCBicycleController(BaseController):
     timing_log_path = make_timing_log_path("~/vtr_timing_logs/GP_MPC/")
     self._timing_logger = TimingLogger(timing_log_path)
     self.logger.info(f"[gp_mpc] timing log: '{timing_log_path}'")
+
+    # Diagnostic trajectory log: where does the controller believe the robot
+    # is (path-frame x0, used by the solve) versus a continuous odometry-frame
+    # pose (not vertex-relative, so it doesn't reset -- for visually judging
+    # whether x0 tracks sane, continuous robot motion), plus the one-step-
+    # ahead MPC prediction for the CURRENT cycle (so a zoomed-in single-step
+    # comparison of predicted-vs-next-actual x0 is possible). See
+    # scripts/plot_pose_trajectory.py.
+    pose_log_path = make_timing_log_path("~/vtr_timing_logs/GP_MPC_pose/")
+    self._pose_logger = RowLogger(pose_log_path, [
+        "timestamp", "vertex_id",
+        "x0_x", "x0_y", "x0_yaw",
+        "odom_x", "odom_y", "odom_yaw",
+        "pred_next_x", "pred_next_y", "pred_next_yaw",
+    ])
+    self.logger.info(f"[gp_mpc] pose trajectory log: '{pose_log_path}'")
 
   # GP data management: (vertex, velocity)-bins, local window assembly, fitting
 
@@ -798,13 +787,9 @@ class GPMPCBicycleController(BaseController):
 
   def _build_reference_trajectory(self, path_msg, nearest_idx, v):
     path_poses = path_msg.poses
-    # local_mpc_ref_pose_array is published straight from lgmath's raw,
-    # un-corrected translation (see corrected_xy_from_pose's docstring) --
-    # correct each pose's (x, y) before use, same as the robot's own pose.
-    corrected = [corrected_xy_from_pose(p.pose) for p in path_poses]
-    xs = np.array([c[0] for c in corrected])
-    ys = np.array([c[1] for c in corrected])
-    yaws = np.array([c[2] for c in corrected])
+    xs = np.array([p.pose.position.x for p in path_poses])
+    ys = np.array([p.pose.position.y for p in path_poses])
+    yaws = np.array([yaw_from_quaternion(p.pose.orientation) for p in path_poses])
 
     tail_x, tail_y = xs[nearest_idx:], ys[nearest_idx:]
     seg_len = np.hypot(np.diff(tail_x), np.diff(tail_y))
@@ -819,24 +804,19 @@ class GPMPCBicycleController(BaseController):
     path_poses = path_msg.poses
     if len(path_poses) == 0:
       raise ValueError("Empty path passed to compute_command")
-    # rx/ry are already-corrected robot coordinates (see corrected_xy_from_pose);
-    # correct each path pose the same way before comparing distances.
-    dists = [(cx - rx) ** 2 + (cy - ry) ** 2
-             for cx, cy, _ in (corrected_xy_from_pose(p.pose) for p in path_poses)]
+    dists = [(p.pose.position.x - rx) ** 2 + (p.pose.position.y - ry) ** 2 for p in path_poses]
     return int(np.argmin(dists))
 
   # Controller entry point
 
   def compute_command(self, path_msg, pose_msg, ref_vel=1.0, sid=-1,
-                      linear_vel=None, angular_vel=None) -> Twist:
+                      linear_vel=None, angular_vel=None, odometry_pose=None) -> Twist:
     t_0 = time.perf_counter()
     command = Twist()
 
-    # robot_pose_in_path_frame is published straight from lgmath's raw,
-    # un-corrected translation -- see corrected_xy_from_pose's docstring for
-    # why pose_msg.pose.pose.position is not directly the robot's (x, y) in
-    # the path frame.
-    rx, ry, robot_yaw = corrected_xy_from_pose(pose_msg.pose.pose)
+    rx = pose_msg.pose.pose.position.x
+    ry = pose_msg.pose.pose.position.y
+    robot_yaw = yaw_from_quaternion(pose_msg.pose.pose.orientation)
     x0 = np.array([rx, ry, robot_yaw])
 
     v = np.sqrt(linear_vel.x**2 + linear_vel.y**2 + linear_vel.z**2)
@@ -874,6 +854,26 @@ class GPMPCBicycleController(BaseController):
     query_a_applied = np.concatenate([x0, v_km1_meas, u_k, u_km1])
     applied_disturbance = self.compute_gp_predicted_disturbance(gp_block, query_a_applied)
     self.logger.info(f"[gp_mpc] first-step GP disturbance: {applied_disturbance}")
+
+    # One-step-ahead prediction for THIS cycle's x0 -> next-x0 transition
+    # (nominal model + the disturbance actually applied above), logged
+    # alongside x0 and a continuous odometry-frame pose so a next-cycle
+    # comparison against the real next x0/odom can be zoomed into a single
+    # step. See scripts/plot_pose_trajectory.py.
+    pred_next = nominal_kinematic_model(
+        x0, u_k, u_km1, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase) + applied_disturbance
+    if odometry_pose is not None:
+      odom_x = odometry_pose.position.x
+      odom_y = odometry_pose.position.y
+      odom_yaw = yaw_from_quaternion(odometry_pose.orientation)
+    else:
+      odom_x = odom_y = odom_yaw = float("nan")
+    self._pose_logger.log(
+        time.time(), sid,
+        rx, ry, robot_yaw,
+        odom_x, odom_y, odom_yaw,
+        pred_next[0], pred_next[1], pred_next[2],
+    )
 
     same_vertex = self._x_km1 is not None and sid == self._sid_km1
     if same_vertex and v >= self._min_vel:

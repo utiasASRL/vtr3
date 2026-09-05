@@ -114,6 +114,7 @@ class StandaloneControllerNode(Node):
     self._latest_ref_vel = 1.0
     self._latest_linear_vel = None
     self._latest_angular_vel = None
+    self._latest_odometry_pose = None  # msg.pose.pose from "odometry" -- continuous (non-vertex-resetting) frame, for logging/plotting only
     self._latest_sid = -1
     self._waiting_for_inputs_logged = False
     self._stale_logged = False
@@ -196,6 +197,7 @@ class StandaloneControllerNode(Node):
     self.get_logger().debug(f"Received odometry message: {msg}")
     self._latest_linear_vel = msg.twist.twist.linear
     self._latest_angular_vel = msg.twist.twist.angular
+    self._latest_odometry_pose = msg.pose.pose
 
   def _sid_callback(self, msg: UInt64):
     self.get_logger().debug(f"Received sid message: {msg}")
@@ -252,7 +254,8 @@ class StandaloneControllerNode(Node):
       command = self._controller.compute_command(
           self._latest_path, self._latest_robot_pose,
           ref_vel=self._latest_ref_vel, sid=self._latest_sid,
-          linear_vel=self._latest_linear_vel, angular_vel=self._latest_angular_vel)
+          linear_vel=self._latest_linear_vel, angular_vel=self._latest_angular_vel,
+          odometry_pose=self._latest_odometry_pose)
     except Exception:
       self.get_logger().error(
           f"compute_command() raised an exception:\n{traceback.format_exc()}")

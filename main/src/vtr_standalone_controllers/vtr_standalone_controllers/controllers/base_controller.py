@@ -49,6 +49,31 @@ class TimingLogger:
             csv.writer(f).writerow([time.time(), label, duration_s * 1000.0])
 
 
+class RowLogger:
+    """Appends fixed-schema rows to a CSV, one write per call -- no
+    buffering, so a hard kill loses at most the in-flight row. Unlike
+    TimingLogger's fixed 3-column schema, the column names are given at
+    construction time so callers can log whatever fields they need (e.g.
+    a pose trajectory or a per-step MPC prediction) without inventing a
+    new logger class per use case."""
+
+    def __init__(self, path, fieldnames):
+        self._path = path
+        self._fieldnames = fieldnames
+        if self._path and not os.path.exists(self._path):
+            with open(self._path, "w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerow(fieldnames)
+
+    def log(self, *values):
+        if not self._path:
+            return
+        if len(values) != len(self._fieldnames):
+            raise ValueError(
+                f"RowLogger expected {len(self._fieldnames)} values {self._fieldnames}, got {len(values)}")
+        with open(self._path, "a", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerow(values)
+
+
 _LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40}
 
 
@@ -85,7 +110,7 @@ class BaseController:
     self.logger = logger if logger is not None else _PrintLogger()
 
   def compute_command(self, path_msg, pose_msg, ref_vel=1.0, sid=-1,
-                       linear_vel=None, angular_vel=None) -> Twist:
+                       linear_vel=None, angular_vel=None, odometry_pose=None) -> Twist:
     """Compute a control command from the current path and robot pose.
 
     Args:
@@ -105,6 +130,12 @@ class BaseController:
       angular_vel: latest measured body-frame angular velocity
         (geometry_msgs/Vector3) from the real odometry topic's
         twist.twist.angular, or None if odometry hasn't been received yet
+      odometry_pose: latest geometry_msgs/Pose from the real odometry
+        topic's pose.pose, or None if odometry hasn't been received yet.
+        Unlike pose_msg (trunk-vertex-relative, resets at each vertex),
+        this is in a single continuous frame (whatever odometry publishes
+        in, e.g. odom/world) -- for diagnostic logging/plotting only, not
+        used by any tracking math (see gp_mpc.py's pose-trajectory logger).
 
     Returns:
       geometry_msgs/Twist command to publish.
