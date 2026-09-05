@@ -285,6 +285,13 @@ class GPMPCBicycleController(BaseController):
     self._num_restarts = params.get("gp_num_restarts", 0)
     self._disable_gp = params.get("disable_gp", False)
 
+    # Gates the per-control-cycle logger.info() calls only (buffered training
+    # row, first-step GP disturbance) -- one-time init/fit/shutdown logs and
+    # warnings always fire regardless. On the real robot this is the useful
+    # per-cycle trace; in gp_mpc_sim.py it's thousands of lines/trial of pure
+    # noise, so the sim harness passes verbose_logging=False.
+    self._verbose_logging = params.get("verbose_logging", True)
+
     # dict[dim -> {"length_scales", "sigma_f2", "sigma_n2"}], shared across
     # all (vertex, vbin) bins -- only the training data pooled per query is
     # (vertex, vbin)-specific.
@@ -635,7 +642,8 @@ class GPMPCBicycleController(BaseController):
         "vertex_id": vertex_id,
     }
     self._data_rows.append(row)
-    self.logger.info(f"[gp_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
+    if self._verbose_logging:
+      self.logger.info(f"[gp_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
 
   def _write_gp_training_data(self):
     if not self._data_rows or not self._data_path:
@@ -884,9 +892,10 @@ class GPMPCBicycleController(BaseController):
     # steering-angle sensor, so psi stays commanded/u_km1's own value).
     u_km1_blend = np.array([v, u_km1[1]])
 
-    self.logger.info(
-        f"[gp_mpc] cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
-        f"vertex={sid} gp_active={self._gp_hyperparams is not None}")
+    if self._verbose_logging:
+      self.logger.info(
+          f"[gp_mpc] cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
+          f"vertex={sid} gp_active={self._gp_hyperparams is not None}")
 
     vbin0 = velocity_bin(u_km1[0], self._bin_resolution)
     t_precompute = time.perf_counter()
@@ -909,7 +918,8 @@ class GPMPCBicycleController(BaseController):
     # initial guess) -- matches gp_fbl_mpc's "first-step GP disturbance" log.
     query_a_applied = np.concatenate([x0, v_km1_meas, u_k, u_km1])
     applied_disturbance = self.compute_gp_predicted_disturbance(gp_block, query_a_applied)
-    self.logger.info(f"[gp_mpc] first-step GP disturbance: {applied_disturbance}")
+    if self._verbose_logging:
+      self.logger.info(f"[gp_mpc] first-step GP disturbance: {applied_disturbance}")
 
     # One-step-ahead prediction for THIS cycle's x0 -> next-x0 transition
     # (nominal model + the disturbance actually applied above), logged
