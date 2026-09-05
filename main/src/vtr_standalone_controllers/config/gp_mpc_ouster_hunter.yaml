@@ -81,5 +81,5 @@
       # together with the accumulated CSV, to warm-start the GP.
       gp_param_path: /home/indro/ASRL/vtr3/models/vtr_gp_mpc/gp_hyperparams.yaml
       gp_data_path: /home/indro/ASRL/vtr3/models/vtr_gp_mpc/gp_training_data.csv
-      gp_num_restarts: 0
+      gp_num_restarts: 5
       disable_gp: false

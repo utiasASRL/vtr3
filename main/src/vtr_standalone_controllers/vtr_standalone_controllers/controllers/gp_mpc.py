@@ -627,7 +627,7 @@ class GPMPCBicycleController(BaseController):
 
   def _fit_and_get_params(self, X, y):
     """sklearn kernel fitting, same recipe as fit_disturbance_gp.fitAndGetParams."""
-    kernel = ConstantKernel(1.0, (1e-3, 1e3)) * RBF(length_scale=np.ones(X.shape[1]), length_scale_bounds=(1e-2, 1e2)) \
+    kernel = ConstantKernel(1.0, (1e-2, 1e3)) * RBF(length_scale=np.ones(X.shape[1]), length_scale_bounds=(1e-2, 1e2)) \
         + WhiteKernel(noise_level=1e-2, noise_level_bounds=(1e-5, 1e1))
     model = gp.GaussianProcessRegressor(n_restarts_optimizer=self._num_restarts, kernel=kernel, normalize_y=False)
     model.fit(X, y)
