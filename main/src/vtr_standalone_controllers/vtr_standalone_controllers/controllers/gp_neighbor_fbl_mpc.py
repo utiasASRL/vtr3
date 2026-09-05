@@ -147,7 +147,14 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
     for vid in range(vertex_id - self._c_vertex, vertex_id + self._c_vertex + 1):
       self._gp_block_cache.pop(vid, None)
 
-  def _get_local_window(self, vertex_id, query_a):
+  def _get_local_window(self, vertex_id):
+    """Only ever called from _warm_gp_block_cache (bulk, at init/after a
+    refit) -- never from the live control loop (see _precompute_gp_block's
+    docstring: it's a pure cache lookup, no on-demand computation). Since
+    there's no per-cycle query to rank candidates against here, a vertex's
+    window is only usable when every pooled candidate fits within n_local
+    (exact=True); an overflowing window is skipped by the caller rather
+    than trimmed by distance to some query."""
     pooled_a, pooled_g = [], []
 
     def pool_vertex(vid):
@@ -169,25 +176,17 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
     G_local = np.zeros((self._n_local, n_gp_dims))
     valid_mask = np.zeros(self._n_local)
 
-    # Whether every pooled candidate fit (no distance-based trim needed) --
-    # only then is the result independent of query_a, and thus safe to
-    # cache by vertex_id alone (see _precompute_gp_block/_gp_block_cache).
+    # Whether every pooled candidate fit -- only then is the block safe to
+    # cache by vertex_id alone (see _gp_block_cache); the caller discards a
+    # non-exact result rather than trimming it down some way.
     exact = len(pooled_a) <= self._n_local
 
-    if pooled_a:
+    if pooled_a and exact:
       pooled_a = np.array(pooled_a)
       pooled_g = np.array(pooled_g)
-      n_take = min(len(pooled_a), self._n_local)
-      if exact:
-        take_idx = np.arange(n_take)
-      elif query_a is None:
-        # query_a is None only from _warm_gp_block_cache's exact-only probe.
-        take_idx = np.arange(n_take)
-      else:
-        dists = np.linalg.norm(pooled_a - query_a, axis=1)
-        take_idx = np.argsort(dists)[:n_take]
-      A_local[:n_take] = pooled_a[take_idx]
-      G_local[:n_take] = pooled_g[take_idx]
+      n_take = len(pooled_a)
+      A_local[:n_take] = pooled_a
+      G_local[:n_take] = pooled_g
       valid_mask[:n_take] = 1.0
 
     return A_local, valid_mask, G_local, exact
@@ -217,29 +216,29 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
         "sq_norms_stack": sq_norms_stack,
     }
 
-  def _precompute_gp_block(self, vertex_id, query_a):
+  def _precompute_gp_block(self, vertex_id):
+    """Pure cache lookup -- NEVER computes a gp_block on demand inside the
+    control loop. All vertex blocks are built ONLY in bulk by
+    _warm_gp_block_cache, which runs at init/after each refit. A miss here
+    means the vertex has no exact-fit cached block (not enough accumulated
+    data yet, or (2*c_vertex+1)*c_bin > n_local) -- in either case the
+    correct behavior is "no GP correction available this cycle", not a
+    live recompute (see gp_mpc.py's identical _precompute_gp_block)."""
     if self._gp_hyperparams is None or self._disable_gp:
       return None
-
-    cached = self._gp_block_cache.get(vertex_id)
-    if cached is not None:
-      return cached
-
-    A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id, query_a)
-    if not np.any(valid_mask):
-      return None
-
-    block = self._compute_gp_block(A_local, valid_mask, G_local)
-    if exact:
-      self._gp_block_cache[vertex_id] = block
-    return block
+    return self._gp_block_cache.get(vertex_id)
 
   def _warm_gp_block_cache(self):
+    """Precompute gp_blocks for every known vertex, in bulk, at init/after
+    each refit -- the ONLY place gp_blocks are ever computed (see
+    _precompute_gp_block's docstring). Only populates vertices whose
+    pooled window is exact (see _get_local_window) -- a vertex that
+    overflows n_local is simply left uncached."""
     if self._gp_hyperparams is None or self._disable_gp:
       return
     n_cached = 0
     for vertex_id in list(self._vertex_bins.keys()):
-      A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id, query_a=None)
+      A_local, valid_mask, G_local, exact = self._get_local_window(vertex_id)
       if not exact or not np.any(valid_mask):
         continue
       self._gp_block_cache[vertex_id] = self._compute_gp_block(A_local, valid_mask, G_local)
@@ -251,7 +250,7 @@ class GPNeighborFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPC
     if self._gp_hyperparams is None or self._disable_gp:
       return None
     query_a = np.array([z_km1[0], z_km1[1], v_km1, nu_k, nu_km1])
-    gp_block = self._precompute_gp_block(vertex_id, query_a)
+    gp_block = self._precompute_gp_block(vertex_id)
     if gp_block is None:
       return np.zeros(len(GP_DIM_NAMES))
     return gp_predict_mean_batched(
