@@ -57,6 +57,14 @@ port (bicycle_gp_dist_solver_pt.py) and C++ port
     globally across all accumulated data, matching fit_disturbance_gp.py --
     only the training *data* used to build each query's local window/alpha
     is vertex-specific, not the kernel hyperparameters themselves.
+  - v_k_m1 (GP_INPUTS): per the paper's ak = (xk, vk-1, uk, uk-1), vk-1 is
+    the ACTUAL/measured previous velocity, distinct from uk-1 (commanded).
+    This is now sourced from linear_vel/angular_vel (real odometry twist)
+    in compute_command -- an earlier version of this file assigned it from
+    self._u_km1 (commanded) instead, collapsing v_k_m1 and u_k_m1 into the
+    same signal for the GP's entire history, which made a deadman-inactive
+    stretch (commanded velocity nonzero, robot not actually moving)
+    indistinguishable from normal operation to the model.
 """
 
 import os
@@ -827,12 +835,22 @@ class GPMPCBicycleController(BaseController):
     x0 = np.array([rx, ry, robot_yaw])
 
     v = np.sqrt(linear_vel.x**2 + linear_vel.y**2 + linear_vel.z**2)
+    w = angular_vel.z
     nearest_idx = self._nearest_index(path_msg, rx, ry)
     reference_trajectory = self._build_reference_trajectory(path_msg, nearest_idx, v)
 
-    
+
     u_km1 = self._u_km1 if self._u_km1 is not None else np.array([v, 0.0])
-    v_km1_meas = self._v_km1_meas if self._v_km1_meas is not None else u_km1
+    # v_km1_meas is GP_INPUTS' v_k_m1 -- per Ostafew et al.'s ak = (xk, vk-1,
+    # uk, uk-1), this is meant to be the ACTUAL/measured previous velocity,
+    # distinct from uk-1 (commanded). It was previously assigned from
+    # self._u_km1 (commanded) at the end of every cycle, silently collapsing
+    # v_k_m1 and u_k_m1 into the same commanded signal for the GP's entire
+    # history -- e.g. unable to distinguish "commanded and moving" from
+    # "commanded but stationary" (deadman inactive), which showed up as a
+    # large, persistent one-step prediction error with disturbance=0 during
+    # a deadman-inactive stretch (v, w measured here are the real fix).
+    v_km1_meas = self._v_km1_meas if self._v_km1_meas is not None else np.array([v, w])
 
     self.logger.info(
         f"[gp_mpc] cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
@@ -905,7 +923,7 @@ class GPMPCBicycleController(BaseController):
     self._sid_km1 = sid
     self._u_km2 = self._u_km1
     self._u_km1 = u_k
-    self._v_km1_meas = u_km1
+    self._v_km1_meas = np.array([v, w])
     self._U_prev = np.vstack([U[1:], U[-1]])
 
     command.linear.x = v_cmd
