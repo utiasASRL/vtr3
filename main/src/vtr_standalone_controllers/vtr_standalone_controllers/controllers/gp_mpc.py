@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+
+# Copyright 2026, Autonomous Space Robotics Lab (ASRL)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Python reimplementation of the GP-augmented NMPC path tracker described in
+Ostafew, Schoellig & Barfoot, "Learning-based Nonlinear Model Predictive
+Control to Improve Vision-based Mobile Robot Path Tracking" (ICRA 2014),
+and refined in the IJRR 2016 follow-up ("Robust Constrained Learning-based
+NMPC enabling reliable mobile robot path tracking").
+
+Design choices, relative to that paper and this repo's earlier CasADi/IPOPT
+port (bicycle_gp_dist_solver_pt.py) and C++ port
+(bicycle_mpc_disturbance_model_path_tracker.cpp):
+  - Solver: scipy.optimize.least_squares (multiple-shooting NLLS), not
+    CasADi/IPOPT -- IPOPT solve times were untenable for this application,
+    and a hand-rolled NLLS was judged not worth building when scipy already
+    provides one.
+  - GP: a local/sparse GP (nearest-n_local-points, masked kernel + a
+    precomputed alpha = K^-1 g, same trick as bicycle_gp_dist_solver_pt.py)
+    rather than a full GP over all data -- necessary for real-time solves.
+  - Binning: experiences are binned strictly by trunk vertex ID (sid), NOT
+    also by commanded-velocity bin as the paper and the (dead, unbuilt) C++
+    tracker do -- disturbance is expected to be similar across repeats of
+    the same vertex regardless of velocity, for this application.
+  - Neighbor search: per the IJRR 2016 paper's Section 4.2/5.2, when the
+    current vertex's own bin doesn't have n_local samples yet, the local
+    window is filled from a fixed +/-5-vertex neighborhood (c_vertex=5, an
+    11-vertex window) rather than a global pool or a strictly-per-vertex
+    (uncorrected-until-populated) policy.
+  - Hyperparameters (length scales, sigma_f2, sigma_n2) are fit ONCE
+    globally across all accumulated data, matching fit_disturbance_gp.py --
+    only the training *data* used to build each query's local window/alpha
+    is vertex-specific, not the kernel hyperparameters themselves.
+"""
+
+import os
+import csv
+import time
+import warnings
+from collections import deque
+
+import numpy as np
+import pandas as pd
+import yaml
+from geometry_msgs.msg import Twist
+from scipy.optimize import least_squares
+import sklearn.gaussian_process as gp
+from sklearn.gaussian_process.kernels import ConstantKernel, RBF, WhiteKernel
+from sklearn.exceptions import ConvergenceWarning
+
+from vtr_standalone_controllers.controllers.fbl_mpc import yaw_from_quaternion
+from vtr_standalone_controllers.controllers.base_controller import (
+    BaseController, TimingLogger, make_timing_log_path,
+)
+
+GP_INPUTS = ["x_k[0]", "x_k[1]", "x_k[2]", "v_k_m1[0]", "v_k_m1[1]",
+             "u_k[0]", "u_k[1]", "u_k_m1[0]", "u_k_m1[1]"]
+OBSERVED_STATE = ["x_k_p1[0]", "x_k_p1[1]", "x_k_p1[2]"]
+GP_DIM_NAMES = ["x", "y", "yaw"]
+N_GP_INPUTS = len(GP_INPUTS)
+
+
+def nominal_kinematic_model(x, u, u_km1, dt, alpha_v=0.4, alpha_psi=0.9, L=0.65):
+  weighted_v = alpha_v * u_km1[0] + (1 - alpha_v) * u[0]
+  weighted_psi = alpha_psi * u_km1[1] + (1 - alpha_psi) * u[1]
+  theta = x[2]
+  dx = dt * np.array([
+      weighted_v * np.cos(theta),
+      weighted_v * np.sin(theta),
+      weighted_v / L * np.tan(weighted_psi),
+  ])
+  return x + dx
+
+
+def so2_error(ref_theta, theta):
+  return np.arctan2(np.sin(theta - ref_theta), np.cos(theta - ref_theta))
+
+
+def compute_gp_alpha(A_local, g_local, valid_mask, length_scales, sigma_f2, sigma_n2):
+  A_ell = A_local / length_scales
+  sq_norms = np.sum(A_ell ** 2, axis=1)
+  K = sigma_f2 * np.exp(-0.5 * (sq_norms[:, None] + sq_norms[None, :] - 2 * A_ell @ A_ell.T))
+  mask_outer = np.outer(valid_mask, valid_mask)
+  K = K * mask_outer
+  K = K + sigma_n2 * np.diag(valid_mask) + np.diag(1.0 - valid_mask)
+  g_masked = g_local * valid_mask
+  return np.linalg.solve(K, g_masked)
+
+
+def gp_predict_mean(a_query, A_local, valid_mask, length_scales, sigma_f2, alpha):
+  A_ell = A_local / length_scales
+  q_ell = a_query / length_scales
+  sq_norms = np.sum(A_ell ** 2, axis=1)
+  q_sq_norm = np.sum(q_ell ** 2)
+  k_star = sigma_f2 * np.exp(-0.5 * (q_sq_norm + sq_norms - 2 * A_ell @ q_ell)) * valid_mask
+  return float(k_star @ alpha)
+
+
+def gp_predict_mean_and_grad(a_query, A_local, valid_mask, length_scales, sigma_f2, alpha):
+  A_ell = A_local / length_scales
+  q_ell = a_query / length_scales
+  sq_norms = np.sum(A_ell ** 2, axis=1)
+  q_sq_norm = np.sum(q_ell ** 2)
+  k_star = sigma_f2 * np.exp(-0.5 * (q_sq_norm + sq_norms - 2 * A_ell @ q_ell)) * valid_mask
+  mean = float(k_star @ alpha)
+  # (A_ell - q_ell): (n_local, p); weight each row by alpha_i * k_star_i, sum, divide by length_scales.
+  weights = alpha * k_star
+  grad = (weights[:, None] * (A_ell - q_ell)).sum(axis=0) / length_scales
+  return mean, grad
+
+
+def nominal_kinematic_model_and_jac(x, u, u_km1, dt, alpha_v=0.4, alpha_psi=0.9, L=0.65):
+  weighted_v = alpha_v * u_km1[0] + (1 - alpha_v) * u[0]
+  weighted_psi = alpha_psi * u_km1[1] + (1 - alpha_psi) * u[1]
+  theta = x[2]
+  cos_t, sin_t = np.cos(theta), np.sin(theta)
+  sec2_psi = 1.0 / np.cos(weighted_psi) ** 2  # d/dpsi[tan(psi)] = sec^2(psi)
+
+  f = x + dt * np.array([
+      weighted_v * cos_t,
+      weighted_v * sin_t,
+      weighted_v / L * np.tan(weighted_psi),
+  ])
+
+  df_dx = np.eye(3)
+  df_dx[0, 2] = -dt * weighted_v * sin_t
+  df_dx[1, 2] = dt * weighted_v * cos_t
+  # df[2]/dx[2] = 0 (theta doesn't affect the yaw-rate term)
+
+  df_du = np.zeros((3, 2))
+  dv_du0 = (1 - alpha_v)
+  dpsi_du1 = (1 - alpha_psi)
+  df_du[0, 0] = dt * dv_du0 * cos_t
+  df_du[1, 0] = dt * dv_du0 * sin_t
+  df_du[2, 0] = dt * dv_du0 / L * np.tan(weighted_psi)
+  df_du[2, 1] = dt * weighted_v / L * dpsi_du1 * sec2_psi
+
+  df_dukm1 = np.zeros((3, 2))
+  dv_dukm1_0 = alpha_v
+  dpsi_dukm1_1 = alpha_psi
+  df_dukm1[0, 0] = dt * dv_dukm1_0 * cos_t
+  df_dukm1[1, 0] = dt * dv_dukm1_0 * sin_t
+  df_dukm1[2, 0] = dt * dv_dukm1_0 / L * np.tan(weighted_psi)
+  df_dukm1[2, 1] = dt * weighted_v / L * dpsi_dukm1_1 * sec2_psi
+
+  return f, df_dx, df_du, df_dukm1
+
+
+class GPMPCBicycleController(BaseController):
+
+  def __init__(self, params: dict, logger=None):
+    super().__init__(params, logger=logger)
+
+    self._dt = params.get("dt", 0.1)
+    self._wheelbase = params.get("L", 0.65)
+    self._N = params.get("N", 15)
+    self._alpha_v = params.get("alpha_v", 0.4)
+    self._alpha_psi = params.get("alpha_psi", 0.9)
+
+    self._q_lat = params.get("q_lat", 5.0)
+    self._q_lon = params.get("q_lon", 5.0)
+    self._q_theta = params.get("q_theta", 0.5)
+    self._r1 = params.get("r1", 0.0)
+    self._r2 = params.get("r2", 0.0)
+    self._v_bounds = tuple(params.get("v_bounds", (0.0, 2.0)))
+    self._psi_bounds = tuple(params.get("psi_bounds", (
+        -params.get("max_steering_angle", np.radians(30)),
+        params.get("max_steering_angle", np.radians(30)),
+    )))
+    self._max_nfev = params.get("max_nfev", 50)
+
+    # Local-GP-window / vertex-binning parameters (see module docstring).
+    self._n_local = params.get("n_local", 50)
+    self._c_vertex = params.get("c_vertex", 5)   # +-vertices searched when a bin is sparse
+    self._c_bin = params.get("c_bin", 4)         # max experiences kept per vertex bin (FIFO)
+
+    self._gp_param_path = params.get("gp_param_path", "")
+    self._data_path = params.get("gp_data_path", "")
+    self._num_restarts = params.get("gp_num_restarts", 0)
+    self._disable_gp = params.get("disable_gp", False)
+
+    # dict[dim -> {"length_scales", "sigma_f2", "sigma_n2"}], shared across
+    # all vertices -- only the training data pooled per query is vertex-specific.
+    self._gp_hyperparams = None
+    # dict[vertex_id -> deque[(a_k, g_hat)]], each deque capped at c_bin.
+    self._vertex_bins = {}
+    self._data_rows = []  # buffered training rows, flushed to self._data_path
+
+    self._x_km1 = None      # x_k from the previous cycle, to pair with this cycle's observed x_k -> training example
+    self._u_km1 = None      # control applied last cycle
+    self._u_km2 = None      # control applied two cycles ago (the "u_k_m1" for the u_km1 transition)
+    self._v_km1_meas = None  # measured velocity from the previous cycle, for GP_INPUTS' v_k_m1
+    self._U_prev = None     # warm-start control sequence (N, 2), shifted each cycle
+
+    self.logger.info(
+        f"[gp_mpc] init: gp_param_path='{self._gp_param_path}' "
+        f"gp_data_path='{self._data_path}' n_local={self._n_local} "
+        f"c_vertex={self._c_vertex} c_bin={self._c_bin} disable_gp={self._disable_gp}")
+
+    self._load_gp_from_previous_run()
+    self._fit_gp_from_data()
+
+    timing_log_path = make_timing_log_path("~/vtr_timing_logs/GP_MPC/")
+    self._timing_logger = TimingLogger(timing_log_path)
+    self.logger.info(f"[gp_mpc] timing log: '{timing_log_path}'")
+
+  # GP data management: per-vertex bins, local window assembly, fitting
+
+  def _add_experience(self, vertex_id, a_k, g_hat):
+    if vertex_id not in self._vertex_bins:
+      self._vertex_bins[vertex_id] = deque(maxlen=self._c_bin)
+    self._vertex_bins[vertex_id].append((a_k, g_hat))
+
+  def _get_local_window(self, vertex_id, query_a):
+    pooled_a, pooled_g = [], []
+
+    def pool_vertex(vid):
+      bin_ = self._vertex_bins.get(vid)
+      if bin_:
+        for a, g in bin_:
+          pooled_a.append(a)
+          pooled_g.append(g)
+
+    pool_vertex(vertex_id)
+    radius = 0
+    while len(pooled_a) < self._n_local and radius < self._c_vertex:
+      radius += 1
+      pool_vertex(vertex_id - radius)
+      pool_vertex(vertex_id + radius)
+
+    n_gp_dims = len(GP_DIM_NAMES)
+    A_local = np.zeros((self._n_local, N_GP_INPUTS))
+    G_local = np.zeros((self._n_local, n_gp_dims))
+    valid_mask = np.zeros(self._n_local)
+
+    if pooled_a:
+      pooled_a = np.array(pooled_a)
+      pooled_g = np.array(pooled_g)
+      n_take = min(len(pooled_a), self._n_local)
+      dists = np.linalg.norm(pooled_a - query_a, axis=1)
+      take_idx = np.argsort(dists)[:n_take]
+      A_local[:n_take] = pooled_a[take_idx]
+      G_local[:n_take] = pooled_g[take_idx]
+      valid_mask[:n_take] = 1.0
+
+    return A_local, valid_mask, G_local
+
+  def _precompute_gp_block(self, vertex_id, query_a):
+    if self._gp_hyperparams is None or self._disable_gp:
+      return None
+
+    A_local, valid_mask, G_local = self._get_local_window(vertex_id, query_a)
+    if not np.any(valid_mask):
+      return None
+
+    block = {"A_local": A_local, "valid_mask": valid_mask, "dims": {}}
+    for i, dim in enumerate(GP_DIM_NAMES):
+      p = self._gp_hyperparams[dim]
+      length_scales = np.atleast_1d(p["length_scales"])
+      alpha = compute_gp_alpha(A_local, G_local[:, i], valid_mask,
+                                length_scales, p["sigma_f2"], p["sigma_n2"])
+      block["dims"][dim] = {"length_scales": length_scales, "sigma_f2": p["sigma_f2"], "alpha": alpha}
+    return block
+
+  def compute_gp_predicted_disturbance(self, gp_block, query_a):
+    if gp_block is None:
+      return np.zeros(len(GP_DIM_NAMES))
+
+    out = np.zeros(len(GP_DIM_NAMES))
+    for i, dim in enumerate(GP_DIM_NAMES):
+      d = gp_block["dims"][dim]
+      out[i] = gp_predict_mean(query_a, gp_block["A_local"], gp_block["valid_mask"],
+                                d["length_scales"], d["sigma_f2"], d["alpha"])
+    return out
+
+  def compute_gp_predicted_disturbance_and_jac(self, gp_block, query_a):
+    """Same as compute_gp_predicted_disturbance, plus the (3, N_GP_INPUTS)
+    Jacobian of the disturbance vector w.r.t. query_a -- used to build the
+    analytic residual Jacobian (see _rollout_with_gp_and_jac)."""
+    n_dims = len(GP_DIM_NAMES)
+    if gp_block is None:
+      return np.zeros(n_dims), np.zeros((n_dims, N_GP_INPUTS))
+
+    out = np.zeros(n_dims)
+    jac = np.zeros((n_dims, N_GP_INPUTS))
+    for i, dim in enumerate(GP_DIM_NAMES):
+      d = gp_block["dims"][dim]
+      mean, grad = gp_predict_mean_and_grad(
+          query_a, gp_block["A_local"], gp_block["valid_mask"],
+          d["length_scales"], d["sigma_f2"], d["alpha"])
+      out[i] = mean
+      jac[i] = grad
+    return out, jac
+
+  def _load_gp_from_previous_run(self):
+    if not self._gp_param_path or not os.path.exists(self._gp_param_path):
+      self.logger.debug(
+          f"[gp_mpc] no previous GP params to load (gp_param_path='{self._gp_param_path}')")
+      return
+    with open(self._gp_param_path, "r", encoding="utf-8") as f:
+      params_by_dim = yaml.safe_load(f) or {}
+    if not all(dim in params_by_dim for dim in GP_DIM_NAMES):
+      self.logger.debug("[gp_mpc] previous GP param file missing one or more dims, ignoring")
+      return
+    self._gp_hyperparams = params_by_dim
+    self.logger.info(f"[gp_mpc] loaded previous GP hyperparameters from '{self._gp_param_path}'")
+
+  def _load_training_data_and_bins(self):
+    if not self._data_path or not os.path.exists(self._data_path):
+      return None
+    df = pd.read_csv(self._data_path)
+    if df.empty or "vertex_id" not in df.columns:
+      return df if not df.empty else None
+
+    X = df[GP_INPUTS].values
+    y = df[OBSERVED_STATE].values
+    x_k = df[["x_k[0]", "x_k[1]", "x_k[2]"]].values
+    u_k = df[["u_k[0]", "u_k[1]"]].values
+    u_km1 = df[["u_k_m1[0]", "u_k_m1[1]"]].values
+    x_bar = np.array([
+        nominal_kinematic_model(x, u, ukm1, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
+        for x, u, ukm1 in zip(x_k, u_k, u_km1)
+    ])
+    g_hat = y - x_bar
+    g_hat[:, 2] = np.arctan2(np.sin(g_hat[:, 2]), np.cos(g_hat[:, 2]))
+
+    for i, vertex_id in enumerate(df["vertex_id"].values):
+      self._add_experience(int(vertex_id), X[i], g_hat[i])
+    return df
+
+  def _fit_gp_from_data(self):
+    df = self._load_training_data_and_bins()
+    if df is None:
+      self.logger.debug(f"[gp_mpc] skipping GP fit -- no usable data at '{self._data_path}'")
+      return
+    if self._disable_gp:
+      self.logger.debug("[gp_mpc] skipping GP fit -- disable_gp is set")
+      return
+
+    X = df[GP_INPUTS]
+    x_k = df[["x_k[0]", "x_k[1]", "x_k[2]"]].values
+    u_k = df[["u_k[0]", "u_k[1]"]].values
+    u_km1 = df[["u_k_m1[0]", "u_k_m1[1]"]].values
+    x_bar = np.array([
+        nominal_kinematic_model(x, u, ukm1, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
+        for x, u, ukm1 in zip(x_k, u_k, u_km1)
+    ])
+    y = df[OBSERVED_STATE].values - x_bar
+    y[:, 2] = np.arctan2(np.sin(y[:, 2]), np.cos(y[:, 2]))
+
+    self.logger.info(f"[gp_mpc] fitting GP on {len(df)} rows from '{self._data_path}'")
+    params_by_dim = {}
+    with warnings.catch_warnings():
+      warnings.simplefilter("ignore", category=ConvergenceWarning)
+      warnings.simplefilter("ignore", category=UserWarning)
+      for i, dim in enumerate(GP_DIM_NAMES):
+        params_by_dim[dim] = self._fit_and_get_params(X, y[:, i])
+    self._gp_hyperparams = params_by_dim
+    self.logger.info(f"[gp_mpc] fit complete: {params_by_dim}")
+
+    if self._gp_param_path:
+      self._write_gp_model_params(params_by_dim, self._gp_param_path)
+      self.logger.info(f"[gp_mpc] wrote GP hyperparameters to '{self._gp_param_path}'")
+
+  def _fit_and_get_params(self, X, y):
+    """sklearn kernel fitting, same recipe as fit_disturbance_gp.fitAndGetParams."""
+    kernel = ConstantKernel(1.0, (1e-3, 1e3)) * RBF(length_scale=np.ones(X.shape[1]), length_scale_bounds=(1e-2, 1e2)) \
+        + WhiteKernel(noise_level=1e-2, noise_level_bounds=(1e-5, 1e1))
+    model = gp.GaussianProcessRegressor(n_restarts_optimizer=self._num_restarts, kernel=kernel, normalize_y=False)
+    model.fit(X, y)
+
+    kernel = model.kernel_
+    product_term = kernel.k1
+    noise_term = kernel.k2
+    constant_kernel = product_term.k1
+    rbf_kernel = product_term.k2
+    return {
+        "length_scales": rbf_kernel.length_scale,
+        "sigma_f2": constant_kernel.constant_value,
+        "sigma_n2": noise_term.noise_level,
+    }
+
+  def _write_gp_model_params(self, params_by_dim, path):
+    def to_dict(p):
+      return {
+          "length_scales": np.atleast_1d(p["length_scales"]).tolist(),
+          "sigma_f2": float(p["sigma_f2"]),
+          "sigma_n2": float(p["sigma_n2"]),
+      }
+    out = {dim: to_dict(p) for dim, p in params_by_dim.items()}
+    with open(path, "w", encoding="utf-8") as f:
+      yaml.dump(out, f)
+
+  def _log_training_row(self, vertex_id, x_k, v_km1, u_k, u_km1, x_k_p1):
+    row = {
+        "x_k[0]": x_k[0], "x_k[1]": x_k[1], "x_k[2]": x_k[2],
+        "v_k_m1[0]": v_km1[0], "v_k_m1[1]": v_km1[1],
+        "u_k[0]": u_k[0], "u_k[1]": u_k[1],
+        "u_k_m1[0]": u_km1[0], "u_k_m1[1]": u_km1[1],
+        "x_k_p1[0]": x_k_p1[0], "x_k_p1[1]": x_k_p1[1], "x_k_p1[2]": x_k_p1[2],
+        "vertex_id": vertex_id,
+    }
+    self._data_rows.append(row)
+    self.logger.debug(f"[gp_mpc] buffered training row ({len(self._data_rows)} pending): {row}")
+
+    x_bar = nominal_kinematic_model(x_k, u_k, u_km1, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
+    g_hat = np.asarray(x_k_p1, dtype=float) - x_bar
+    g_hat[2] = np.arctan2(np.sin(g_hat[2]), np.cos(g_hat[2]))
+    a_k = np.concatenate([x_k, v_km1, u_k, u_km1])
+    self._add_experience(vertex_id, a_k, g_hat)
+
+  def _write_gp_training_data(self):
+    if not self._data_rows or not self._data_path:
+      self.logger.debug(
+          f"[gp_mpc] nothing to write (pending_rows={len(self._data_rows)}, "
+          f"gp_data_path='{self._data_path}')")
+      return
+    write_header = not os.path.exists(self._data_path)
+    fieldnames = GP_INPUTS + OBSERVED_STATE + ["vertex_id"]
+    with open(self._data_path, "a", newline="", encoding="utf-8") as f:
+      writer = csv.DictWriter(f, fieldnames=fieldnames)
+      if write_header:
+        writer.writeheader()
+      writer.writerows(self._data_rows)
+    self.logger.info(
+        f"[gp_mpc] wrote {len(self._data_rows)} training rows to '{self._data_path}' "
+        f"(header={'written' if write_header else 'existing'})")
+
+  def __del__(self):
+    self.logger.info("[gp_mpc] shutting down -- flushing training data and re-fitting GP")
+    self._write_gp_training_data()
+    self._fit_gp_from_data()
+
+  def on_stale(self):
+    """See BaseController.on_stale -- flush buffered training rows so a
+    crash/kill doesn't lose them, without waiting for __del__."""
+    self.logger.warning(
+        f"[gp_mpc] inputs stale -- flushing {len(self._data_rows)} "
+        f"buffered training rows to '{self._data_path}'")
+    self._write_gp_training_data()
+    self._data_rows = []
+
+  # MPC: rollout, residuals, solve (scipy.optimize.least_squares)
+
+  def _rollout_with_gp(self, x0, U, u_km1_initial, v_km1_initial, gp_block):
+    xs = [x0]
+    x = x0
+    u_prev = u_km1_initial
+    v_prev = v_km1_initial
+    for k in range(self._N):
+      u_k = U[k]
+      x_nom = nominal_kinematic_model(x, u_k, u_prev, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
+      query_a = np.concatenate([x, v_prev, u_k, u_prev])
+      g = self.compute_gp_predicted_disturbance(gp_block, query_a)
+      x = x_nom + g
+      xs.append(x)
+      v_prev = u_prev
+      u_prev = u_k
+    return np.array(xs)
+
+  def _rollout_with_gp_and_jac(self, x0, U, u_km1_initial, v_km1_initial, gp_block):
+    n_u = 2 * self._N
+    xs = [x0]
+    S_list = []  # S_list[k] = dx_{k+1}/dU, k=0..N-1
+
+    x = x0
+    u_prev, v_prev = u_km1_initial, v_km1_initial
+    S_x = np.zeros((3, n_u))       # dx_k/dU
+    S_u_prev = np.zeros((2, n_u))  # d(u_prev_k)/dU
+    S_v_prev = np.zeros((2, n_u))  # d(v_prev_k)/dU
+
+    for k in range(self._N):
+      u_k = U[k]
+      S_u_k = np.zeros((2, n_u))
+      S_u_k[:, 2 * k:2 * k + 2] = np.eye(2)
+
+      x_nom, df_dx, df_du, df_dukm1 = nominal_kinematic_model_and_jac(
+          x, u_k, u_prev, self._dt, self._alpha_v, self._alpha_psi, self._wheelbase)
+      query_a = np.concatenate([x, v_prev, u_k, u_prev])
+      g, dg_da = self.compute_gp_predicted_disturbance_and_jac(gp_block, query_a)
+      # dg/d(query_a) split by query_a's 4 concatenated blocks: x(3), v_prev(2), u_k(2), u_prev(2).
+      dg_dx, dg_dvprev, dg_duk, dg_dukm1_via_g = dg_da[:, 0:3], dg_da[:, 3:5], dg_da[:, 5:7], dg_da[:, 7:9]
+
+      x = x_nom + g
+      S_x_next = ((df_dx + dg_dx) @ S_x
+                  + (df_du + dg_duk) @ S_u_k
+                  + (df_dukm1 + dg_dukm1_via_g) @ S_u_prev
+                  + dg_dvprev @ S_v_prev)
+
+      xs.append(x)
+      S_list.append(S_x_next)
+
+      S_v_prev = S_u_prev
+      S_u_prev = S_u_k
+      S_x = S_x_next
+      v_prev, u_prev = u_prev, u_k
+
+    return np.array(xs), S_list
+
+  def _residuals(self, U_flat, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block):
+    U = U_flat.reshape(self._N, 2)
+    xs = self._rollout_with_gp(x0, U, u_km1_initial, v_km1_initial, gp_block)
+
+    r = []
+    for k in range(self._N):
+      dx = xs[k + 1, 0] - ref_traj[k, 0]
+      dy = xs[k + 1, 1] - ref_traj[k, 1]
+      theta_ref = ref_traj[k, 2]
+      e_lat = -np.sin(theta_ref) * dx + np.cos(theta_ref) * dy
+      e_lon = np.cos(theta_ref) * dx + np.sin(theta_ref) * dy
+      e_theta = so2_error(theta_ref, xs[k + 1, 2])
+
+      r.extend([
+          np.sqrt(self._q_lat) * e_lat,
+          np.sqrt(self._q_lon) * e_lon,
+          np.sqrt(self._q_theta) * e_theta,
+          np.sqrt(self._r1) * U[k, 0],
+          np.sqrt(self._r2) * U[k, 1],
+      ])
+    return np.array(r)
+
+  def _residuals_jac(self, U_flat, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block):
+    U = U_flat.reshape(self._N, 2)
+    n_u = 2 * self._N
+    _, S_list = self._rollout_with_gp_and_jac(x0, U, u_km1_initial, v_km1_initial, gp_block)
+
+    J = np.zeros((5 * self._N, n_u))
+    for k in range(self._N):
+      theta_ref = ref_traj[k, 2]
+      S_k = S_list[k]  # dx_{k+1}/dU, shape (3, n_u)
+
+      d_elat = -np.sin(theta_ref) * S_k[0] + np.cos(theta_ref) * S_k[1]
+      d_elon = np.cos(theta_ref) * S_k[0] + np.sin(theta_ref) * S_k[1]
+      d_etheta = S_k[2]
+
+      row = 5 * k
+      J[row + 0] = np.sqrt(self._q_lat) * d_elat
+      J[row + 1] = np.sqrt(self._q_lon) * d_elon
+      J[row + 2] = np.sqrt(self._q_theta) * d_etheta
+      J[row + 3, 2 * k] = np.sqrt(self._r1)
+      J[row + 4, 2 * k + 1] = np.sqrt(self._r2)
+    return J
+
+  def _solve_mpc(self, x0, ref_traj, u_km1_initial, v_km1_initial, gp_block):
+    if self._U_prev is not None:
+      U0 = self._U_prev.flatten()
+    else:
+      U0 = np.tile(u_km1_initial, self._N)
+    lb = np.tile([self._v_bounds[0], self._psi_bounds[0]], self._N)
+    ub = np.tile([self._v_bounds[1], self._psi_bounds[1]], self._N)
+    U0 = np.clip(U0, lb, ub)
+
+    result = least_squares(
+        self._residuals, U0, jac=self._residuals_jac, method="trf", bounds=(lb, ub),
+        args=(x0, ref_traj, u_km1_initial, v_km1_initial, gp_block),
+        max_nfev=self._max_nfev,
+    )
+    return result.x.reshape(self._N, 2)
+
+  def _build_reference_trajectory(self, path_msg, nearest_idx, v):
+    path_poses = path_msg.poses
+    xs = np.array([p.pose.position.x for p in path_poses])
+    ys = np.array([p.pose.position.y for p in path_poses])
+    yaws = np.array([yaw_from_quaternion(p.pose.orientation) for p in path_poses])
+
+    tail_x, tail_y = xs[nearest_idx:], ys[nearest_idx:]
+    seg_len = np.hypot(np.diff(tail_x), np.diff(tail_y))
+    cum_arc = np.concatenate(([0.0], np.cumsum(seg_len)))
+
+    ref = np.zeros((self._N, 3))
+    for j in range(1, self._N + 1):
+      target_s = j * v * self._dt
+      offset = int(np.searchsorted(cum_arc, target_s))
+      idx = min(nearest_idx + offset, len(path_poses) - 1)
+      ref[j - 1] = [xs[idx], ys[idx], yaws[idx]]
+    return ref
+
+  def _nearest_index(self, path_msg, rx, ry):
+    path_poses = path_msg.poses
+    if len(path_poses) == 0:
+      raise ValueError("Empty path passed to compute_command")
+    dists = [(p.pose.position.x - rx) ** 2 + (p.pose.position.y - ry) ** 2 for p in path_poses]
+    return int(np.argmin(dists))
+
+  # Controller entry point
+
+  def compute_command(self, path_msg, pose_msg, ref_vel=1.0, sid=-1,
+                      linear_vel=None, angular_vel=None) -> Twist:
+    t_0 = time.perf_counter()
+    command = Twist()
+    if ref_vel < 0.1:
+      return command
+
+    rx = pose_msg.pose.pose.position.x
+    ry = pose_msg.pose.pose.position.y
+    robot_yaw = yaw_from_quaternion(pose_msg.pose.pose.orientation)
+    x0 = np.array([rx, ry, robot_yaw])
+
+    nearest_idx = self._nearest_index(path_msg, rx, ry)
+    v = ref_vel
+    reference_trajectory = self._build_reference_trajectory(path_msg, nearest_idx, v)
+
+    u_km1 = self._u_km1 if self._u_km1 is not None else np.array([v, 0.0])
+    v_km1_meas = self._v_km1_meas if self._v_km1_meas is not None else u_km1
+
+    self.logger.debug(
+        f"[gp_mpc] cur=({rx:.3f}, {ry:.3f}, {np.degrees(robot_yaw):.1f}deg) "
+        f"vertex={sid} gp_active={self._gp_hyperparams is not None}")
+
+    query_a0 = np.concatenate([x0, v_km1_meas, u_km1, u_km1])
+    gp_block = self._precompute_gp_block(sid, query_a0)
+
+    U = self._solve_mpc(x0, reference_trajectory, u_km1, v_km1_meas, gp_block)
+    u_k = U[0]
+    v_cmd, psi_cmd = float(u_k[0]), float(u_k[1])
+    psi_cmd = np.clip(psi_cmd, self._psi_bounds[0], self._psi_bounds[1])
+
+    if self._x_km1 is not None:
+      self._log_training_row(sid, self._x_km1, v_km1_meas, u_km1,
+                              self._u_km2 if self._u_km2 is not None else u_km1, x0)
+
+    self._x_km1 = x0
+    self._u_km2 = self._u_km1
+    self._u_km1 = u_k
+    self._v_km1_meas = u_km1
+    self._U_prev = np.vstack([U[1:], U[-1]])
+
+    command.linear.x = v_cmd
+    command.angular.z = psi_cmd
+    self._timing_logger.log("Solve", time.perf_counter() - t_0)
+    return command

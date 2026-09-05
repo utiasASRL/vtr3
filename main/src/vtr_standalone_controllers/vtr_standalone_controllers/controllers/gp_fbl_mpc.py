@@ -148,7 +148,7 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
     q_k = np.array([rx, ry, robot_yaw])
 
     nearest_idx, delta_l, delta_h = self._nearest_index_and_errors(path_msg, rx, ry, robot_yaw)
-    v = ref_vel
+    v = np.sqrt(linear_vel.x**2 + linear_vel.y**2 + linear_vel.z**2)
     v_km1 = self._z_prev_v if self._z_prev_v is not None else v
 
     ref_pose = path_msg.poses[nearest_idx].pose
@@ -184,16 +184,16 @@ class GPFeedbackLinearizedBicycleController(BicycleFeedbackLinearizedMPCControll
         self._log_gp_training_row(self._z_km1m1, v_km1, nu_k, nu_km1, self._z)
         self._log_gp_prediction_error(self._z_km1m1, v_km1, nu_k, nu_km1, self._z)
 
-    meas_vel = np.sqrt(linear_vel.x**2 + linear_vel.y**2 + linear_vel.z**2)
+    
 
-    psi_k = self.map_Nu_to_Psi(nu_k, meas_vel, delta_h)
+    psi_k = self.map_Nu_to_Psi(nu_k, v, delta_h)
     psi_k = np.clip(psi_k, -self._max_steering_angle, self._max_steering_angle)
 
     self._nu = u_full
     self._z_km1m1 = self._z.copy()
     self._z_prev_v = v
 
-    command.linear.x = v
+    command.linear.x = ref_vel
     command.angular.z = psi_k
     self._timing_logger.log("Solve", time.perf_counter() - t_0)
     return command

@@ -1,0 +1,57 @@
+/**:
+  ros__parameters:
+    controller_type: gp_mpc
+    control_period_ms: 100
+    # Node is launched inside the {robot_name}/vtr namespace (see
+    # online_ouster_hunter_standalone_gp_mpc.launch.yaml), so these resolve
+    # against the topics vtr_path_planning already publishes there, both
+    # relative to the same trunk-vertex ("path") frame -- no separate
+    # odometry-frame composition needed:
+    #   {robot_name}/vtr/local_mpc_ref_pose_array   (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/robot_pose_in_path_frame   (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/ref_vel                    (BaseReferenceAdjustmentMPCPathTracker)
+    #   {robot_name}/vtr/odometry                   (vtr_tactic RvizTacticCallback; used here only for
+    #                                                 twist.twist linear/angular velocity)
+    #   {robot_name}/vtr/trunk_vertex_id             (BaseReferenceAdjustmentMPCPathTracker; this is
+    #                                                 the vertex-binning key gp_mpc.py bins GP
+    #                                                 experiences by)
+    path_topic: local_mpc_ref_pose_array
+    robot_pose_topic: robot_pose_in_path_frame
+    ref_vel_topic: ref_vel
+    odometry_topic: odometry
+    sid_topic: trunk_vertex_id
+    # Absolute: the robot's drive input lives outside the vtr namespace.
+    # VTR's own command output must be disabled (vtr_hunters.launch.py
+    # command_topic pointed at a dead topic) so this is the only thing
+    # writing to cmd_vel.
+    command_topic: /col_mustard/cmd_vel
+
+    controller_params:
+      dt: 0.1
+      L: 0.65
+      N: 15
+      alpha_v: 0.4
+      alpha_psi: 0.9
+
+      q_lat: 5.0
+      q_lon: 5.0
+      q_theta: 0.5
+      r1: 0.0
+      r2: 0.0
+      v_bounds: [0.0, 1.5]
+      max_steering_angle: 0.46  # [rad], matched to bicycle_mpc's max_ang_vel elsewhere
+      max_nfev: 50              # scipy.optimize.least_squares iteration cap, real-time budget
+
+      # Local-GP-window / vertex-binning (Ostafew et al. 2014/2016) -- see
+      # gp_mpc.py's module docstring for the derivation of these defaults.
+      n_local: 50
+      c_vertex: 5
+      c_bin: 4
+
+      # Reused across runs: hyperparameters written by __del__() on the
+      # previous run's shutdown are read back in __init__() on this one,
+      # together with the accumulated CSV, to warm-start the GP.
+      gp_param_path: /home/indro/ASRL/vtr3/models/vtr_gp_mpc/gp_hyperparams.yaml
+      gp_data_path: /home/indro/ASRL/vtr3/models/vtr_gp_mpc/gp_training_data.csv
+      gp_num_restarts: 0
+      disable_gp: false

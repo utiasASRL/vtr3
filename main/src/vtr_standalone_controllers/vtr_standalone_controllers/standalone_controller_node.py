@@ -26,6 +26,7 @@ from std_msgs.msg import Float64, UInt64
 from vtr_standalone_controllers.controllers.passthrough_controller import PassthroughController
 from vtr_standalone_controllers.controllers.fbl_mpc import BicycleFeedbackLinearizedMPCController
 from vtr_standalone_controllers.controllers.gp_fbl_mpc import GPFeedbackLinearizedBicycleController
+from vtr_standalone_controllers.controllers.gp_mpc import GPMPCBicycleController
 
 
 class _PoseWithCovariance:
@@ -48,6 +49,7 @@ CONTROLLER_TYPES = {
   'passthrough': PassthroughController,
   'bicycle_fl_mpc': BicycleFeedbackLinearizedMPCController,
   'gp_fl_mpc': GPFeedbackLinearizedBicycleController,
+  'gp_mpc': GPMPCBicycleController,
 }
 
 
