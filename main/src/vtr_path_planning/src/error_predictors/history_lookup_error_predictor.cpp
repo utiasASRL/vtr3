@@ -256,10 +256,12 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     repeat_error_count_ = 0;
     current_major_id_ = curr_vid.majorId();
     ++repeat_count_;
-    // Fix the bound so we don't look up our own errors
-    repeat_start_max_major_id_ = *current_major_id_ > 0
-        ? *current_major_id_ - 1
-        : std::numeric_limits<uint32_t>::max();
+    // Latch the non-accumulating lookup bound once, on the first repeat
+    if (repeat_count_ == 1) {
+      repeat_start_max_major_id_ = *current_major_id_ > 0
+          ? *current_major_id_ - 1
+          : std::numeric_limits<uint32_t>::max();
+    }
     CLOG(DEBUG, "path_planning")
         << "HistoryLookupErrorPredictor: starting repeat " << repeat_count_
         << " (major id " << *current_major_id_
