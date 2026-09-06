@@ -238,6 +238,7 @@ int ILCFeedbackLinearizationPathTracker::getLastBestRun(){
   if (lateral_error_rmse_hist_.size() < lookback_window_ + 1){
     CLOG(DEBUG, "feedback_linearization.ilc") << "Too few trials have elapsed.";
     lateral_error_rmse_hist_.push_back(curr_lateral_rmse);
+    psi_ff_history_.push_back(psi_ff_correction_);
     return last_best;
   }
 
@@ -265,6 +266,7 @@ int ILCFeedbackLinearizationPathTracker::getLastBestRun(){
   }
 
   lateral_error_rmse_hist_.push_back(curr_lateral_rmse);
+  psi_ff_history_.push_back(psi_ff_correction_);
   return last_best;
 }
 
@@ -287,7 +289,6 @@ bool ILCFeedbackLinearizationPathTracker::checkConvergence(){
 }
 
 void ILCFeedbackLinearizationPathTracker::updateFeedForwardCorrections(){
-  psi_ff_history_.push_back(psi_ff_correction_);
   unsigned num_verts = lateral_error_mean_.size();
   auto config_lookahead_window = config_->lookahead_window;
   CLOG(DEBUG, "feedback_linearization.ilc")
