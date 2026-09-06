@@ -160,13 +160,11 @@ HistoryLookupErrorPredictor::lookupLastRepeatErrors(
 }
 
 std::pair<double, double> HistoryLookupErrorPredictor::calculateLateralHeadingError(
-    const lgmath::se3::Transformation& T_w_p, unsigned sid,
-    const tactic::LocalizationChain::Ptr& chain) {
-  const auto T_w_ref = chain->pose(sid);
-
-  const double x = T_w_p.r_ab_inb()(0);
-  const double y = T_w_p.r_ab_inb()(1);
-  const double theta = lgmath::so3::rot2vec(T_w_p.C_ba())(2);
+    const lgmath::se3::Transformation& T_w_pose,
+    const lgmath::se3::Transformation& T_w_ref) {
+  const double x = T_w_pose.r_ab_inb()(0);
+  const double y = T_w_pose.r_ab_inb()(1);
+  const double theta = lgmath::so3::rot2vec(T_w_pose.C_ba())(2);
 
   const double x_ref = T_w_ref.r_ab_inb()(0);
   const double y_ref = T_w_ref.r_ab_inb()(1);
@@ -185,14 +183,15 @@ std::pair<double, double> HistoryLookupErrorPredictor::calculateLateralHeadingEr
 
 std::array<double, 3> HistoryLookupErrorPredictor::correctionFromLookup(
     const lgmath::se3::Transformation& T, unsigned teach_sid,
-    const tactic::LocalizationChain::Ptr& chain) const {
+    const tactic::LocalizationChain::Ptr& chain,
+    const lgmath::se3::Transformation& T_w_ref) const {
   if (!use_lateral_heading_error_) {
     const auto c = Correction::fromTransform(T);
     return {c.dx, c.dy, c.dyaw};
   }
   const auto T_w_repeat = chain->pose(teach_sid) * T;
   const auto [lateral_error, heading_error] =
-      calculateLateralHeadingError(T_w_repeat, teach_sid, chain);
+      calculateLateralHeadingError(T_w_repeat, T_w_ref);
   return {0.0, lateral_error, heading_error};
 }
 
@@ -274,42 +273,80 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     last_sid = segment.start_sid;
 
     double interp = 0.0;
-    interpolatePath(T_wr, chain->pose(segment.start_sid),
+    const auto T_w_teach_ref = interpolatePath(T_wr, chain->pose(segment.start_sid),
                     chain->pose(segment.end_sid), interp);
     interp = std::clamp(interp, 0.0, 1.0);
 
     const tactic::VertexId start_vid = chain->sequence()[segment.start_sid];
     const tactic::VertexId end_vid = chain->sequence()[segment.end_sid];
 
-    std::optional<Correction> err_start, err_end;
-    if (mode_ == HistoryLookupMode::Accumulating) {
-      std::vector<std::array<double, 3>> start_corrections, end_corrections;
-      for (const auto& [major_id, T] : lookupLastRepeatErrors(start_vid, active_window_k_))
-        start_corrections.push_back(correctionFromLookup(T, segment.start_sid, chain));
-      for (const auto& [major_id, T] : lookupLastRepeatErrors(end_vid, active_window_k_))
-        end_corrections.push_back(correctionFromLookup(T, segment.end_sid, chain));
-      err_start = accumulateCorrections(start_corrections);
-      err_end = accumulateCorrections(end_corrections);
-    } else {
-      const auto T_start = lookupLastRepeatError(start_vid, repeat_start_max_major_id_);
-      const auto T_end = lookupLastRepeatError(end_vid, repeat_start_max_major_id_);
-      if (T_start.has_value()) {
-        const auto c = correctionFromLookup(*T_start, segment.start_sid, chain);
-        err_start = Correction{c[0], c[1], c[2]};
-      }
-      if (T_end.has_value()) {
-        const auto c = correctionFromLookup(*T_end, segment.end_sid, chain);
-        err_end = Correction{c[0], c[1], c[2]};
-      }
-    }
-
     std::optional<Correction> err;
-    if (err_start.has_value() && err_end.has_value()) {
-      err = interpolate(*err_start, *err_end, interp);
-    } else if (err_start.has_value()) {
-      err = err_start;
-    } else if (err_end.has_value()) {
-      err = err_end;
+    if (use_lateral_heading_error_) {
+      std::optional<Correction> corr_start, corr_end;
+      if (mode_ == HistoryLookupMode::Accumulating) {
+        std::vector<std::array<double, 3>> start_raw, end_raw;
+        for (const auto& [major_id, T] : lookupLastRepeatErrors(start_vid, active_window_k_)) {
+          const auto c = Correction::fromTransform(T);
+          start_raw.push_back({c.dx, c.dy, c.dyaw});
+        }
+        for (const auto& [major_id, T] : lookupLastRepeatErrors(end_vid, active_window_k_)) {
+          const auto c = Correction::fromTransform(T);
+          end_raw.push_back({c.dx, c.dy, c.dyaw});
+        }
+        corr_start = accumulateCorrections(start_raw);
+        corr_end = accumulateCorrections(end_raw);
+      } else {
+        const auto T_start = lookupLastRepeatError(start_vid, repeat_start_max_major_id_);
+        const auto T_end = lookupLastRepeatError(end_vid, repeat_start_max_major_id_);
+        if (T_start.has_value()) corr_start = Correction::fromTransform(*T_start);
+        if (T_end.has_value()) corr_end = Correction::fromTransform(*T_end);
+      }
+      if (!corr_start.has_value() && !corr_end.has_value()) continue;  // cold start
+
+      const lgmath::se3::Transformation T_w_expected_start =
+          corr_start.has_value()
+              ? chain->pose(segment.start_sid) * toTransform(*corr_start)
+              : chain->pose(segment.start_sid);
+      const lgmath::se3::Transformation T_w_expected_end =
+          corr_end.has_value()
+              ? chain->pose(segment.end_sid) * toTransform(*corr_end)
+              : chain->pose(segment.end_sid);
+      const auto T_w_expected =
+          interpolatePoses(interp, T_w_expected_start, T_w_expected_end);
+
+      const auto [lateral_error, heading_error] =
+          calculateLateralHeadingError(T_w_expected, T_w_teach_ref);
+      err = Correction{0.0, lateral_error, heading_error};
+    } else {
+      std::optional<Correction> err_start, err_end;
+      if (mode_ == HistoryLookupMode::Accumulating) {
+        std::vector<std::array<double, 3>> start_corrections, end_corrections;
+        for (const auto& [major_id, T] : lookupLastRepeatErrors(start_vid, active_window_k_))
+          start_corrections.push_back(correctionFromLookup(T, segment.start_sid, chain, T_w_teach_ref));
+        for (const auto& [major_id, T] : lookupLastRepeatErrors(end_vid, active_window_k_))
+          end_corrections.push_back(correctionFromLookup(T, segment.end_sid, chain, T_w_teach_ref));
+        err_start = accumulateCorrections(start_corrections);
+        err_end = accumulateCorrections(end_corrections);
+      } else {
+        const auto T_start = lookupLastRepeatError(start_vid, repeat_start_max_major_id_);
+        const auto T_end = lookupLastRepeatError(end_vid, repeat_start_max_major_id_);
+        if (T_start.has_value()) {
+          const auto c = correctionFromLookup(*T_start, segment.start_sid, chain, T_w_teach_ref);
+          err_start = Correction{c[0], c[1], c[2]};
+        }
+        if (T_end.has_value()) {
+          const auto c = correctionFromLookup(*T_end, segment.end_sid, chain, T_w_teach_ref);
+          err_end = Correction{c[0], c[1], c[2]};
+        }
+      }
+
+      if (err_start.has_value() && err_end.has_value()) {
+        err = interpolate(*err_start, *err_end, interp);
+      } else if (err_start.has_value()) {
+        err = err_start;
+      } else if (err_end.has_value()) {
+        err = err_end;
+      }
     }
     if (!err.has_value()) continue;  // cold start: no prior repeat here yet
 

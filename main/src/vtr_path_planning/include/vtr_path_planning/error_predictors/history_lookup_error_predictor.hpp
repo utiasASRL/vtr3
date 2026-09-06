@@ -96,14 +96,14 @@ private:
   std::vector<std::pair<uint32_t, lgmath::se3::Transformation>> lookupLastRepeatErrors(
       const tactic::VertexId& teach_vid, int num_repeats) const;
 
-  // Cross-track (lateral) and heading error of T_w_p against the teach
   static std::pair<double, double> calculateLateralHeadingError(
-      const lgmath::se3::Transformation& T_w_p, unsigned sid,
-      const tactic::LocalizationChain::Ptr& chain);
+      const lgmath::se3::Transformation& T_w_pose,
+      const lgmath::se3::Transformation& T_w_ref);
 
   std::array<double, 3> correctionFromLookup(
       const lgmath::se3::Transformation& T, unsigned teach_sid,
-      const tactic::LocalizationChain::Ptr& chain) const;
+      const tactic::LocalizationChain::Ptr& chain,
+      const lgmath::se3::Transformation& T_w_ref) const;
 
   static ErrorTrend classifyTrend(const std::vector<double>& history);
 };
