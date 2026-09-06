@@ -116,6 +116,7 @@ HistoryLookupErrorPredictor::lookupLastRepeatError(
   if (!graph_ || !graph_->contains(teach_vid)) return std::nullopt;
 
   const auto neighbours = graph_->neighbors(teach_vid);
+  CLOG(DEBUG, "path_planning") << "Looking up max major id" << max_major_id;
   for (auto it = neighbours.rbegin(); it != neighbours.rend(); ++it) {
     if (it->majorId() > max_major_id) continue;
     const tactic::EdgeId edge_id(teach_vid, *it);

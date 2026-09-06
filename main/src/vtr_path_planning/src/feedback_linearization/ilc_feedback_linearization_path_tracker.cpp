@@ -76,11 +76,13 @@ ILCFeedbackLinearizationPathTracker::~ILCFeedbackLinearizationPathTracker() {
 
 void ILCFeedbackLinearizationPathTracker::setRunning(const bool running) {
   CLOG(DEBUG, "feedback_linearization.ilc") << "Setting running state to " << running;
+  if (!running && !converged_) {
+    updateBookkeeping();
+  }
   if (!running && checkConvergence()) {
     CLOG(DEBUG, "feedback_linearization.ilc") << "Convergence detected - Not pdating FF. term.";
   }
   else if (!running && lateral_error_mean_.size() > 0) {
-    updateBookkeeping();
     updateFeedForwardCorrections();
     // Clear these - set running is set to false twice for some reason?
     // TODO: dig into this later maybe
@@ -224,14 +226,16 @@ void ILCFeedbackLinearizationPathTracker::updateBookkeeping(){
 
 int ILCFeedbackLinearizationPathTracker::getLastBestRun(){
   int last_best = -1;
-  if (lateral_error_samples_.empty()) {
+  if (lateral_error_mean_.empty()) {
     CLOG(DEBUG, "feedback_linearization.ilc")
-        << "getLastBestRun called with no samples accumulated, skipping";
+        << "getLastBestRun called with no per-vertex error data accumulated "
+        << "for this run, skipping";
     return last_best;
   }
+  // RMSE over every vertex seen this run
   double curr_lateral_rmse = 0.0;
-  for (auto lat_err : lateral_error_samples_) {
-    curr_lateral_rmse += lat_err * lat_err / lateral_error_samples_.size();
+  for (const auto& [sid, lat_err_mean] : lateral_error_mean_) {
+    curr_lateral_rmse += lat_err_mean * lat_err_mean / lateral_error_mean_.size();
   }
   curr_lateral_rmse = std::sqrt(curr_lateral_rmse);
 
