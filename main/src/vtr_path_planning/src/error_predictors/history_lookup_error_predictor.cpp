@@ -30,6 +30,12 @@
 namespace vtr::path_planning {
 
 namespace {
+double wrapToPi(double angle) {
+  angle = std::fmod(angle + M_PI, 2.0 * M_PI);
+  if (angle <= 0.0) angle += 2.0 * M_PI;
+  return angle - M_PI;
+}
+
 double yawOf(const lgmath::se3::Transformation& T) {
   const auto M = T.matrix();
   const double r00 = M(0, 0), r11 = M(1, 1), r22 = M(2, 2);
@@ -62,10 +68,10 @@ Correction interpolate(const Correction& a, const Correction& b, double interp) 
 }
 
 std::optional<Correction> accumulateCorrections(
-    const std::vector<std::pair<uint32_t, lgmath::se3::Transformation>>& errs) {
+    const std::vector<std::array<double, 3>>& errs) {
   if (errs.empty()) return std::nullopt;
   Correction sum;
-  for (const auto& [major_id, T] : errs) sum = sum + Correction::fromTransform(T);
+  for (const auto& [dx, dy, dyaw] : errs) sum = sum + Correction{dx, dy, dyaw};
   return sum;
 }
 
@@ -82,11 +88,13 @@ lgmath::se3::Transformation toTransform(const Correction& c) {
 HistoryLookupErrorPredictor::HistoryLookupErrorPredictor(HistoryLookupMode mode,
                                                        const tactic::GraphBase::Ptr& graph,
                                                        bool invert_correction,
-                                                       bool lateral_only_correction)
+                                                       bool lateral_only_correction,
+                                                       bool use_lateral_heading_error)
     : mode_(mode),
       graph_(graph),
       invert_correction_(invert_correction),
-      lateral_only_correction_(lateral_only_correction) {
+      lateral_only_correction_(lateral_only_correction),
+      use_lateral_heading_error_(use_lateral_heading_error) {
   const char* mode_str =
       mode_ == HistoryLookupMode::PreviousRepeat ? "PreviousRepeat"
       : mode_ == HistoryLookupMode::Accumulating ? "Accumulating"
@@ -96,6 +104,7 @@ HistoryLookupErrorPredictor::HistoryLookupErrorPredictor(HistoryLookupMode mode,
       << "HistoryLookupErrorPredictor: mode = " << mode_str
       << ", invert_correction = " << invert_correction_
       << ", lateral_only_correction = " << lateral_only_correction_
+      << ", use_lateral_heading_error = " << use_lateral_heading_error_
       << ", graph = " << (graph_ ? "set" : "null");
 }
 
@@ -148,6 +157,43 @@ HistoryLookupErrorPredictor::lookupLastRepeatErrors(
     max_major_id = *found_major_id - 1;
   }
   return errs;
+}
+
+std::pair<double, double> HistoryLookupErrorPredictor::calculateLateralHeadingError(
+    const lgmath::se3::Transformation& T_w_p, unsigned sid,
+    const tactic::LocalizationChain::Ptr& chain) {
+  const auto T_w_ref = chain->pose(sid);
+
+  const double x = T_w_p.r_ab_inb()(0);
+  const double y = T_w_p.r_ab_inb()(1);
+  const double theta = lgmath::so3::rot2vec(T_w_p.C_ba())(2);
+
+  const double x_ref = T_w_ref.r_ab_inb()(0);
+  const double y_ref = T_w_ref.r_ab_inb()(1);
+  const double theta_ref = lgmath::so3::rot2vec(T_w_ref.C_ba())(2);
+
+  // Signed lateral (cross-track) error assuming locally linear-ish
+  const double dx = x - x_ref;
+  const double dy = y - y_ref;
+  const double lateral_error = -std::sin(theta_ref) * dx + std::cos(theta_ref) * dy;
+
+  // Heading error, wrapped to (-pi, pi]
+  const double heading_error = wrapToPi(theta - theta_ref);
+
+  return {lateral_error, heading_error};
+}
+
+std::array<double, 3> HistoryLookupErrorPredictor::correctionFromLookup(
+    const lgmath::se3::Transformation& T, unsigned teach_sid,
+    const tactic::LocalizationChain::Ptr& chain) const {
+  if (!use_lateral_heading_error_) {
+    const auto c = Correction::fromTransform(T);
+    return {c.dx, c.dy, c.dyaw};
+  }
+  const auto T_w_repeat = chain->pose(teach_sid) * T;
+  const auto [lateral_error, heading_error] =
+      calculateLateralHeadingError(T_w_repeat, teach_sid, chain);
+  return {0.0, lateral_error, heading_error};
 }
 
 ErrorTrend HistoryLookupErrorPredictor::classifyTrend(
@@ -211,9 +257,7 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     repeat_error_count_ = 0;
     current_major_id_ = curr_vid.majorId();
     ++repeat_count_;
-    // Fix the non-accumulating lookup bound for the whole repeat, so it
-    // never picks up edges from this repeat itself once they start
-    // appearing partway through.
+    // Fix the bound so we don't look up our own errors
     repeat_start_max_major_id_ = *current_major_id_ > 0
         ? *current_major_id_ - 1
         : std::numeric_limits<uint32_t>::max();
@@ -239,13 +283,24 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
 
     std::optional<Correction> err_start, err_end;
     if (mode_ == HistoryLookupMode::Accumulating) {
-      err_start = accumulateCorrections(lookupLastRepeatErrors(start_vid, active_window_k_));
-      err_end = accumulateCorrections(lookupLastRepeatErrors(end_vid, active_window_k_));
+      std::vector<std::array<double, 3>> start_corrections, end_corrections;
+      for (const auto& [major_id, T] : lookupLastRepeatErrors(start_vid, active_window_k_))
+        start_corrections.push_back(correctionFromLookup(T, segment.start_sid, chain));
+      for (const auto& [major_id, T] : lookupLastRepeatErrors(end_vid, active_window_k_))
+        end_corrections.push_back(correctionFromLookup(T, segment.end_sid, chain));
+      err_start = accumulateCorrections(start_corrections);
+      err_end = accumulateCorrections(end_corrections);
     } else {
       const auto T_start = lookupLastRepeatError(start_vid, repeat_start_max_major_id_);
       const auto T_end = lookupLastRepeatError(end_vid, repeat_start_max_major_id_);
-      if (T_start.has_value()) err_start = Correction::fromTransform(*T_start);
-      if (T_end.has_value()) err_end = Correction::fromTransform(*T_end);
+      if (T_start.has_value()) {
+        const auto c = correctionFromLookup(*T_start, segment.start_sid, chain);
+        err_start = Correction{c[0], c[1], c[2]};
+      }
+      if (T_end.has_value()) {
+        const auto c = correctionFromLookup(*T_end, segment.end_sid, chain);
+        err_end = Correction{c[0], c[1], c[2]};
+      }
     }
 
     std::optional<Correction> err;

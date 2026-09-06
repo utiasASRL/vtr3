@@ -55,7 +55,8 @@ public:
   HistoryLookupErrorPredictor(HistoryLookupMode mode,
                               const tactic::GraphBase::Ptr& graph,
                               bool invert_correction = false,
-                              bool lateral_only_correction = true);
+                              bool lateral_only_correction = true,
+                              bool use_lateral_heading_error = false);
   ~HistoryLookupErrorPredictor();
 
   std::vector<std::array<double, 3>> predictError(
@@ -70,6 +71,8 @@ private:
   tactic::GraphBase::Ptr graph_;
   bool invert_correction_;
   bool lateral_only_correction_;
+  // Flag to compute true lateral and heading error
+  bool use_lateral_heading_error_;
   std::optional<uint32_t> current_major_id_;
   int repeat_count_ = 0;
   uint32_t repeat_start_max_major_id_ = std::numeric_limits<uint32_t>::max();
@@ -92,6 +95,15 @@ private:
 
   std::vector<std::pair<uint32_t, lgmath::se3::Transformation>> lookupLastRepeatErrors(
       const tactic::VertexId& teach_vid, int num_repeats) const;
+
+  // Cross-track (lateral) and heading error of T_w_p against the teach
+  static std::pair<double, double> calculateLateralHeadingError(
+      const lgmath::se3::Transformation& T_w_p, unsigned sid,
+      const tactic::LocalizationChain::Ptr& chain);
+
+  std::array<double, 3> correctionFromLookup(
+      const lgmath::se3::Transformation& T, unsigned teach_sid,
+      const tactic::LocalizationChain::Ptr& chain) const;
 
   static ErrorTrend classifyTrend(const std::vector<double>& history);
 };
