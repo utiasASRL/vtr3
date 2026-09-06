@@ -119,7 +119,7 @@
         - memory
       submap_translation_threshold: 1.5
       submap_rotation_threshold: 30.0
-      target_loc_time: 20.0
+      target_loc_time: 40.0
 
     preprocessing:
       conversion:
@@ -134,16 +134,16 @@
       filtering:
         type: lidar.preprocessing
         num_threads: 4
-        crop_range: 40.0
+        crop_range: 25.0
 
-        frame_voxel_size: 0.3 # grid subsampling voxel size
+        frame_voxel_size: 0.5 # grid subsampling voxel size
 
         vertical_angle_res: 0.012271 # vertical angle resolution in radians, equal to 0.3516 degree documented in the manual
         polar_r_scale: 2.0 # polar_r_scale x vertical_angle_res = nearest neighbor search radius for normal computation
         r_scale: 4.0 # scale down point range by this value after taking log, whatever works
         h_scale: 2.0 # scale down yaw(phi) by this value so that vertical resolution ~= horizontal resolution, horizontal resolution when 5Hz spin frequence is ~0.7031 degree, so 0.7031 / 0.3516 = 2.00
 
-        num_sample1: 3000 # max number of sample after filtering based on planarity
+        num_sample1: 2500 # max number of sample after filtering based on planarity
         min_norm_score1: 0.95 # min planarity score
 
         num_sample2: 20000 # max number of sample after filtering based on planarity
