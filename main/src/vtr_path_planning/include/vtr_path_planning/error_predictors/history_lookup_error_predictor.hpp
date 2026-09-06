@@ -56,7 +56,7 @@ public:
                               const tactic::GraphBase::Ptr& graph,
                               bool invert_correction = false,
                               bool lateral_only_correction = true,
-                              bool use_lateral_heading_error = false);
+                              bool use_lateral_heading_error = true);
   ~HistoryLookupErrorPredictor();
 
   std::vector<std::array<double, 3>> predictError(

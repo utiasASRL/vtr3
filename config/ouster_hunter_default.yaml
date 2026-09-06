@@ -9,7 +9,7 @@
         #- navigation.command
     
         # tactic
-      - tactic
+        #- tactic
       #- tactic.pipeline
       #- tactic.eop
       #- tactic.module
@@ -298,7 +298,7 @@
       error_predictor:
         mode: 0             # 0=None, 1=NumericalNN, 2=ImageNN, 3=HistoryBased
         nn_target_mode: 2   # 0=Add/sub, 1=PTE only, 2=SE2
-        model_path: "/home/indro/ASRL/vtr3/models/se2_data_ablation/m2_mpath.pt"      # absolute path to exported .pt TorchScript model
+
         #model_path: "/home/indro/ASRL/vtr3/models/kfolds/no_image/dome.pt"
         history_lookup_mode: 0 # 0=Last Repeat, 1=Accumulate Repeats, ... 
         sig_img_topic: /col_mustard/ouster/signal_image
@@ -308,11 +308,7 @@
         use_gpu: True
         nn_invert_correction: False # True for nn_target_mode 0
         apply_corrections: True
-        history_lookup_invert_correction: True
+        history_lookup_invert_correction: False 
         use_gpu: True
-        # Ablations
-        planar_ablation: False
-        velocity_ablation: False
-        pose_ablation: False
-        apply_n_corrections: 10
+
 

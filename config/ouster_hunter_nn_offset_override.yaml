@@ -8,3 +8,9 @@
     path_planning:
       error_predictor:
         mode: 1  # 0=None, 1=NumericalNN, 2=ImageNN, 3=HistoryBased
+        model_path: "/home/indro/ASRL/vtr3/models/se2_data_ablation/m2_mpath.pt"      # absolute path to exported .pt TorchScript model
+        # Ablations
+        planar_ablation: False
+        velocity_ablation: False
+        pose_ablation: False
+        apply_n_corrections: 15

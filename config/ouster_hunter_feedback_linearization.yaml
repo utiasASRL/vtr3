@@ -9,7 +9,7 @@
         #- navigation.command
     
         # tactic
-      - tactic
+        #- tactic
       #- tactic.pipeline
       #- tactic.eop
       #- tactic.module
@@ -285,10 +285,10 @@
       # ILC params are inert while type is "feedback_linearization" above; kept populated
       # (gains at 0) so switching to type: ilc_feedback_linearization later is a one-line change.
       ilc:
-        learning_gain_lateral: 0.8
-        learning_gain_heading: 0.25
-        forgetting_factor: 0.95
-        feedforward_max: 0.5
+        learning_gain_lateral: 0.5
+        learning_gain_heading: 0.2
+        forgetting_factor: 0.9
+        feedforward_max: 0.4
         lookahead_window: 4
 
       # Error predictor (set mode > 0 and model_path to enable)
