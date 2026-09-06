@@ -224,6 +224,11 @@ void ILCFeedbackLinearizationPathTracker::updateBookkeeping(){
 
 int ILCFeedbackLinearizationPathTracker::getLastBestRun(){
   int last_best = -1;
+  if (lateral_error_samples_.empty()) {
+    CLOG(DEBUG, "feedback_linearization.ilc")
+        << "getLastBestRun called with no samples accumulated, skipping";
+    return last_best;
+  }
   double curr_lateral_rmse = 0.0;
   for (auto lat_err : lateral_error_samples_) {
     curr_lateral_rmse += lat_err * lat_err / lateral_error_samples_.size();
