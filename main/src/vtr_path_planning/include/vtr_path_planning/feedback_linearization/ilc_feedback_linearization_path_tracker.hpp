@@ -79,6 +79,8 @@ class ILCFeedbackLinearizationPathTracker
   Command computeCommand(RobotState& robot_state) override;
 
 
+
+
   // Feedforward correction for the reference trajectory
   // Purely affects the steering angle psi, as we assume an exogenous linear velocity
   double feedforwardCorrection(
@@ -86,11 +88,17 @@ class ILCFeedbackLinearizationPathTracker
 
  private:
   const Config::ConstPtr config_;
+  bool converged_=false;
+  // How deep in the history we should look before
+  int lookback_window_=2;
+  // Convergence tolerance on RMSE
+  double conv_tol_ = 3e-3;
 
   // Bookkeeping for per-vertex error terms
   // One per teach vertex, averaged over N localization vertices per
   // teach vertex for Repeat K
   std::vector<double> lateral_error_samples_;
+  std::vector<double> lateral_error_rmse_hist_;
   std::unordered_map<unsigned, double> lateral_error_mean_;
 
   std::vector<double> heading_error_samples_;
@@ -101,10 +109,12 @@ class ILCFeedbackLinearizationPathTracker
   std::unordered_map<unsigned, double> linear_velocity_mean_;
 
   // Bookkeeping for per-vertex feedforward terms
+  
   std::unordered_map<unsigned, double> psi_feedback_mean_;
   std::vector<double> psi_feedback_samples_;
 
   // Keeping track of ff corrections
+  std::vector<std::unordered_map<unsigned, double>> psi_ff_history_;
   std::unordered_map<unsigned, double> psi_ff_correction_;
   // Two validity check - existence of a ff, and whether it has been visited this repeat (should be updated)
   std::unordered_map<unsigned, bool> psi_ff_exist_;
@@ -113,6 +123,8 @@ class ILCFeedbackLinearizationPathTracker
   // Update feedforward terms at the end of a repeat
   void updateFeedForwardCorrections();
   void updateBookkeeping();
+  int getLastBestRun();
+  bool checkConvergence();
 
   std::pair<double, double> calculateErrors(
       const unsigned sid, RobotState& robot_state);

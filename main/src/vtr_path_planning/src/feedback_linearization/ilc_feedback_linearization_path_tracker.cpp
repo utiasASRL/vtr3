@@ -19,6 +19,7 @@
 #include "vtr_path_planning/feedback_linearization/ilc_feedback_linearization_path_tracker.hpp"
 #include <vtr_path_planning/mpc/mpc_common.hpp>
 #include <vtr_path_planning/mpc/speed_scheduler.hpp>
+#include <cmath>
 
 namespace vtr::path_planning {
 
@@ -75,7 +76,10 @@ ILCFeedbackLinearizationPathTracker::~ILCFeedbackLinearizationPathTracker() {
 
 void ILCFeedbackLinearizationPathTracker::setRunning(const bool running) {
   CLOG(DEBUG, "feedback_linearization.ilc") << "Setting running state to " << running;
-  if (!running && lateral_error_mean_.size() > 0) {
+  if (!running && checkConvergence()) {
+    CLOG(DEBUG, "feedback_linearization.ilc") << "Convergence detected - Not pdating FF. term.";
+  }
+  else if (!running && lateral_error_mean_.size() > 0) {
     updateBookkeeping();
     updateFeedForwardCorrections();
     // Clear these - set running is set to false twice for some reason?
@@ -141,7 +145,7 @@ auto ILCFeedbackLinearizationPathTracker::computeCommand(RobotState& robot_state
 
   auto [lateral_error, heading_error] = calculateErrors(curr_sid, robot_state);
 
-  if (curr_sid != current_accum_vid_) {
+  if (!converged_ && curr_sid != current_accum_vid_) {
     CLOG(DEBUG, "feedback_linearization.ilc")
         << "Advancing accumulation vertex from " << current_accum_vid_
         << " to " << curr_sid << ", finalizing bookkeeping for "
@@ -152,11 +156,13 @@ auto ILCFeedbackLinearizationPathTracker::computeCommand(RobotState& robot_state
 
   // Temporary hack to see if the vehicle is active
   // Don't want to bias errors with dead-man switched items
-  double psi_k_i_ff = 0.0d;
-  if (v_k_i >= 0.1) {
+  double psi_k_i_ff = 0.0;
+  if (!converged_ && v_k_i >= 0.1) {
     lateral_error_samples_.push_back(lateral_error);
     heading_error_samples_.push_back(heading_error);
     linear_velocity_samples_.push_back(w_p_r_in_r.head(3).norm());
+    psi_k_i_ff = feedforwardCorrection(curr_sid);
+  } else if (converged_) {
     psi_k_i_ff = feedforwardCorrection(curr_sid);
   } else {
     CLOG(DEBUG, "feedback_linearization.ilc")
@@ -216,7 +222,67 @@ void ILCFeedbackLinearizationPathTracker::updateBookkeeping(){
   return;
 }
 
+int ILCFeedbackLinearizationPathTracker::getLastBestRun(){
+  int last_best = -1;
+  double curr_lateral_rmse = 0.0;
+  for (auto lat_err : lateral_error_samples_) {
+    curr_lateral_rmse += lat_err * lat_err / lateral_error_samples_.size();
+  }
+  curr_lateral_rmse = std::sqrt(curr_lateral_rmse);
+
+  if (lateral_error_rmse_hist_.size() < lookback_window_ + 1){
+    CLOG(DEBUG, "feedback_linearization.ilc") << "Too few trials have elapsed.";
+    lateral_error_rmse_hist_.push_back(curr_lateral_rmse);
+    return last_best;
+  }
+
+  double best_lateral_rmse = -1.0;
+  int best_idx = -1;
+  for (int i=0; i < lookback_window_; ++i){
+    int idx = lateral_error_rmse_hist_.size() - i - 1;
+    double hist_lateral_rmse = lateral_error_rmse_hist_.at(idx);
+    if (curr_lateral_rmse < hist_lateral_rmse){
+      CLOG(DEBUG, "feedback_linearization.ilc") << "Improvement detected across trials.";
+    }
+    if (best_lateral_rmse < 0 || hist_lateral_rmse < best_lateral_rmse){
+      best_lateral_rmse = hist_lateral_rmse;
+      best_idx = idx;
+      
+    }
+  }
+
+  if (best_lateral_rmse < curr_lateral_rmse){
+    last_best = best_idx;
+  }
+  else if (std::abs(best_lateral_rmse - curr_lateral_rmse) < conv_tol_){
+    CLOG(DEBUG, "feedback_linearization.ilc") << "Small to no improvement detected. Converged.";
+    last_best = best_idx;
+  }
+
+  lateral_error_rmse_hist_.push_back(curr_lateral_rmse);
+  return last_best;
+}
+
+
+bool ILCFeedbackLinearizationPathTracker::checkConvergence(){
+  if (converged_){
+    CLOG(DEBUG, "feedback_linearization.ilc") << "Convergence already detected";
+    return true;
+  }
+
+  auto best_ind = getLastBestRun();
+  if (best_ind < 0){
+    return false;
+  }
+
+  CLOG(DEBUG, "feedback_linearization.ilc") << "Falling back to ff correction for run " << best_ind;
+  psi_ff_correction_ = psi_ff_history_.at(best_ind);
+  converged_ = true;
+  return true;
+}
+
 void ILCFeedbackLinearizationPathTracker::updateFeedForwardCorrections(){
+  psi_ff_history_.push_back(psi_ff_correction_);
   unsigned num_verts = lateral_error_mean_.size();
   auto config_lookahead_window = config_->lookahead_window;
   CLOG(DEBUG, "feedback_linearization.ilc")
