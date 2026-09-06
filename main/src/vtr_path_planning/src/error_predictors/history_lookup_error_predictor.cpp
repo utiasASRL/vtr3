@@ -86,7 +86,18 @@ HistoryLookupErrorPredictor::HistoryLookupErrorPredictor(HistoryLookupMode mode,
     : mode_(mode),
       graph_(graph),
       invert_correction_(invert_correction),
-      lateral_only_correction_(lateral_only_correction) {}
+      lateral_only_correction_(lateral_only_correction) {
+  const char* mode_str =
+      mode_ == HistoryLookupMode::PreviousRepeat ? "PreviousRepeat"
+      : mode_ == HistoryLookupMode::Accumulating ? "Accumulating"
+      : mode_ == HistoryLookupMode::PathTrackingError ? "PathTrackingError"
+      : "KNearestNeighbour";
+  CLOG(INFO, "path_planning")
+      << "HistoryLookupErrorPredictor: mode = " << mode_str
+      << ", invert_correction = " << invert_correction_
+      << ", lateral_only_correction = " << lateral_only_correction_
+      << ", graph = " << (graph_ ? "set" : "null");
+}
 
 HistoryLookupErrorPredictor::~HistoryLookupErrorPredictor() = default;
 
@@ -185,6 +196,16 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
         ++active_window_k_;
       }
       // Plateaued/Worsening: freeze active_window_k_ at its current value.
+      const char* trend_str =
+          error_trend_ == ErrorTrend::Improving ? "Improving"
+          : error_trend_ == ErrorTrend::Worsening ? "Worsening"
+          : error_trend_ == ErrorTrend::Plateaued ? "Plateaued"
+          : "Unknown";
+      CLOG(DEBUG, "path_planning")
+          << "HistoryLookupErrorPredictor: repeat " << repeat_count_
+          << " (major id " << *current_major_id_ << ") mean error = "
+          << repeat_mean_error_history_.back() << ", trend = " << trend_str
+          << ", active_window_k = " << active_window_k_;
     }
     repeat_error_sum_ = 0.0;
     repeat_error_count_ = 0;
@@ -196,6 +217,10 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     repeat_start_max_major_id_ = *current_major_id_ > 0
         ? *current_major_id_ - 1
         : std::numeric_limits<uint32_t>::max();
+    CLOG(DEBUG, "path_planning")
+        << "HistoryLookupErrorPredictor: starting repeat " << repeat_count_
+        << " (major id " << *current_major_id_
+        << "), non-accumulating lookup bound = " << repeat_start_max_major_id_;
   }
 
   unsigned last_sid = curr_sid;
