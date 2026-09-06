@@ -232,7 +232,10 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
               curr_sid] = getChainInfo(*chain);
 
 
-  const tactic::VertexId curr_vid = chain->sequence()[curr_sid];
+  // Use the live/repeat-run vertex here, not chain->sequence()[curr_sid]
+  // (which is the teach/trunk-side sequence and always has majorId() == 0)
+  // -- otherwise this transition check can never fire more than once.
+  const tactic::VertexId curr_vid = chain->petioleVertexId();
   if (!current_major_id_.has_value() || curr_vid.majorId() != *current_major_id_) {
     if (repeat_error_count_ > 0) {
       repeat_mean_error_history_.push_back(repeat_error_sum_ / repeat_error_count_);
