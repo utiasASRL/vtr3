@@ -25,9 +25,11 @@
 #include <vtr_tactic/types.hpp>
 #include <vtr_path_planning/base_path_planner.hpp>
 #include <vtr_path_planning/cbit/utils.hpp>
+#include <std_msgs/msg/float64.hpp>
 
 namespace vtr {
 namespace path_planning {
+using RefVelMsg = std_msgs::msg::Float64;
 
 class FeedbackLinearizationPathTracker : public BasePathPlanner {
  public:
@@ -99,6 +101,7 @@ class FeedbackLinearizationPathTracker : public BasePathPlanner {
 
  private:
   const Config::ConstPtr config_;
+  rclcpp::Publisher<RefVelMsg>::SharedPtr ref_vel_pub_;
 
   VTR_REGISTER_PATH_PLANNER_DEC_TYPE(FeedbackLinearizationPathTracker);
 };

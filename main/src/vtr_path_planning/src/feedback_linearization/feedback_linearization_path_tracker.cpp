@@ -21,6 +21,7 @@
 #include <vtr_path_planning/mpc/mpc_common.hpp>
 #include <vtr_path_planning/mpc/speed_scheduler.hpp>
 
+
 namespace vtr::path_planning {
 namespace {
 
@@ -88,7 +89,10 @@ auto FeedbackLinearizationPathTracker::Config::fromROS(
 FeedbackLinearizationPathTracker::FeedbackLinearizationPathTracker(
     const Config::ConstPtr& config, const RobotState::Ptr& robot_state,
     const tactic::GraphBase::Ptr& graph, const Callback::Ptr& callback)
-    : BasePathPlanner(config, robot_state, graph, callback), config_(config) {}
+    : BasePathPlanner(config, robot_state, graph, callback), config_(config) {
+      auto node = robot_state->node.ptr();
+      ref_vel_pub_ = node->create_publisher<RefVelMsg>("ref_vel", 10);
+    }
 
 FeedbackLinearizationPathTracker::~FeedbackLinearizationPathTracker() { stop(); }
 
@@ -168,6 +172,9 @@ auto FeedbackLinearizationPathTracker::computeCommand(RobotState& robot_state)
       {config_->forward_vel, config_->min_vel, config_->eop_min_vel, config_->planar_curv_weight,
        config_->profile_curv_weight, config_->eop_weight, 7}, segment.direction_switch);
   const double v = is_reverse ? -vf : vf;
+  RefVelMsg ref_vel_msg;
+  ref_vel_msg.data = v;
+  ref_vel_pub_->publish(ref_vel_msg);
 
   double psi_cmd = 0.0;
   double v_cmd = v;
