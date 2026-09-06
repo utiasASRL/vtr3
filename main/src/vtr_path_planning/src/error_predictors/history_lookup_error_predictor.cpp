@@ -61,14 +61,12 @@ Correction interpolate(const Correction& a, const Correction& b, double interp) 
           a.dyaw + interp * (b.dyaw - a.dyaw)};
 }
 
-// Mean of the corrections in a lookupLastRepeatErrors() result, ignoring the
-// majorId of each entry.
-std::optional<Correction> averageCorrections(
+std::optional<Correction> accumulateCorrections(
     const std::vector<std::pair<uint32_t, lgmath::se3::Transformation>>& errs) {
   if (errs.empty()) return std::nullopt;
   Correction sum;
   for (const auto& [major_id, T] : errs) sum = sum + Correction::fromTransform(T);
-  return Correction{sum.dx / errs.size(), sum.dy / errs.size(), sum.dyaw / errs.size()};
+  return sum;
 }
 
 // Recover TF from correction type above
@@ -192,10 +190,13 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     repeat_error_count_ = 0;
     current_major_id_ = curr_vid.majorId();
     ++repeat_count_;
+    // Fix the non-accumulating lookup bound for the whole repeat, so it
+    // never picks up edges from this repeat itself once they start
+    // appearing partway through.
+    repeat_start_max_major_id_ = *current_major_id_ > 0
+        ? *current_major_id_ - 1
+        : std::numeric_limits<uint32_t>::max();
   }
-  const uint32_t max_major_id = *current_major_id_ > 0
-      ? *current_major_id_ - 1
-      : std::numeric_limits<uint32_t>::max();
 
   unsigned last_sid = curr_sid;
   for (size_t i = 0; i < reference_poses.size(); ++i) {
@@ -213,11 +214,11 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
 
     std::optional<Correction> err_start, err_end;
     if (mode_ == HistoryLookupMode::Accumulating) {
-      err_start = averageCorrections(lookupLastRepeatErrors(start_vid, active_window_k_));
-      err_end = averageCorrections(lookupLastRepeatErrors(end_vid, active_window_k_));
+      err_start = accumulateCorrections(lookupLastRepeatErrors(start_vid, active_window_k_));
+      err_end = accumulateCorrections(lookupLastRepeatErrors(end_vid, active_window_k_));
     } else {
-      const auto T_start = lookupLastRepeatError(start_vid, max_major_id);
-      const auto T_end = lookupLastRepeatError(end_vid, max_major_id);
+      const auto T_start = lookupLastRepeatError(start_vid, repeat_start_max_major_id_);
+      const auto T_end = lookupLastRepeatError(end_vid, repeat_start_max_major_id_);
       if (T_start.has_value()) err_start = Correction::fromTransform(*T_start);
       if (T_end.has_value()) err_end = Correction::fromTransform(*T_end);
     }
@@ -236,7 +237,7 @@ std::vector<std::array<double, 3>> HistoryLookupErrorPredictor::predictError(
     repeat_error_sum_ += std::hypot(err->dx, err->dy);
     ++repeat_error_count_;
     if (apply_correction) {
-      reference_poses[i] = applyPoseCorrection(reference_poses[i], err->dx, err->dy, err->dyaw);
+      reference_poses[i] = applyLateralPoseCorrection(reference_poses[i], err->dx, err->dy, err->dyaw);
     }
   }
   return corrections;

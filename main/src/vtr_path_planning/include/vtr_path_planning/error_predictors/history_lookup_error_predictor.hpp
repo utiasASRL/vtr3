@@ -24,6 +24,7 @@
 #include <lgmath/se3/Transformation.hpp>
 #include "vtr_path_planning/cbit/utils.hpp"
 #include <vtr_path_planning_msgs/msg/accumulated_tracking_error.hpp>
+#include <limits>
 #include <optional>
 
 namespace vtr::path_planning {
@@ -71,39 +72,27 @@ private:
   bool lateral_only_correction_;
   std::optional<uint32_t> current_major_id_;
   int repeat_count_ = 0;
+  uint32_t repeat_start_max_major_id_ = std::numeric_limits<uint32_t>::max();
 
   double repeat_error_sum_ = 0.0;
   int repeat_error_count_ = 0;
   std::vector<double> repeat_mean_error_history_;
   ErrorTrend error_trend_ = ErrorTrend::Unknown;
-  // Number of past repeats to average over in Accumulating mode. Grows by
-  // one each repeat while error is Improving/Unknown; frozen at its current
-  // value once the trend becomes Plateaued or Worsening.
   int active_window_k_ = 1;
 
-  // Number of trailing repeat-to-trend deltas considered when classifying
-  // the trend; a single delta is too noisy to trust as a freeze trigger.
   static constexpr size_t kTrendWindow = 3;
-  // Relative change (fraction of the earlier mean) below which a
-  // repeat-to-repeat delta counts as "no meaningful change".
   static constexpr double kPlateauRelTol = 0.05;
 
   static constexpr char kAccumStreamName[] = "history_lookup_accumulated_error";
   static constexpr char kAccumStreamType[] =
       "vtr_path_planning_msgs/msg/AccumulatedTrackingError";
 
-  // Returns the most recent spatial-edge correction at teach_vid whose run
-  // (majorId) is <= max_major_id, or nullopt if none exists.
   std::optional<lgmath::se3::Transformation> lookupLastRepeatError(
       const tactic::VertexId& teach_vid, uint32_t max_major_id) const;
 
-  // Walks back through up to num_repeats distinct prior runs at teach_vid,
-  // newest-first, pairing each found correction with the run's majorId.
   std::vector<std::pair<uint32_t, lgmath::se3::Transformation>> lookupLastRepeatErrors(
       const tactic::VertexId& teach_vid, int num_repeats) const;
 
-  // Classifies the recent trend in repeat_mean_error_history_ by looking at
-  // up to kTrendWindow trailing repeat-to-repeat deltas.
   static ErrorTrend classifyTrend(const std::vector<double>& history);
 };
 
