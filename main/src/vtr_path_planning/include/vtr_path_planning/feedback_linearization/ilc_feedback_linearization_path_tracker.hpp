@@ -89,10 +89,10 @@ class ILCFeedbackLinearizationPathTracker
  private:
   const Config::ConstPtr config_;
   bool converged_=false;
-  // How deep in the history we should look before
-  int lookback_window_=2;
-  // Convergence tolerance on RMSE
-  double conv_tol_ = 3e-3;
+  // How deep in the history we should look before latching
+  int lookback_window_=3;
+  // Convergence tolerance on RMSE (meters) 
+  double conv_tol_ = 5e-3;
 
   // Bookkeeping for per-vertex error terms
   // One per teach vertex, averaged over N localization vertices per

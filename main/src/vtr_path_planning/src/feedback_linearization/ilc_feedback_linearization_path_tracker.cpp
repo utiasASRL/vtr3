@@ -242,31 +242,34 @@ int ILCFeedbackLinearizationPathTracker::getLastBestRun(){
     return last_best;
   }
 
-  double best_lateral_rmse = -1.0;
-  int best_idx = -1;
-  for (int i=0; i < lookback_window_; ++i){
+  bool improved_on_all = true;
+  double best_lateral_rmse = curr_lateral_rmse;
+  int best_idx = static_cast<int>(lateral_error_rmse_hist_.size());  // "current" slot, filled in below
+  for (int i = 0; i < lookback_window_; ++i){
     int idx = lateral_error_rmse_hist_.size() - i - 1;
     double hist_lateral_rmse = lateral_error_rmse_hist_.at(idx);
-    if (curr_lateral_rmse < hist_lateral_rmse){
-      CLOG(DEBUG, "feedback_linearization.ilc") << "Improvement detected across trials.";
+    if (curr_lateral_rmse >= hist_lateral_rmse - conv_tol_){
+      improved_on_all = false;
     }
-    if (best_lateral_rmse < 0 || hist_lateral_rmse < best_lateral_rmse){
+    if (hist_lateral_rmse < best_lateral_rmse){
       best_lateral_rmse = hist_lateral_rmse;
       best_idx = idx;
-      
     }
-  }
-
-  if (best_lateral_rmse < curr_lateral_rmse){
-    last_best = best_idx;
-  }
-  else if (std::abs(best_lateral_rmse - curr_lateral_rmse) < conv_tol_){
-    CLOG(DEBUG, "feedback_linearization.ilc") << "Small to no improvement detected. Converged.";
-    last_best = best_idx;
   }
 
   lateral_error_rmse_hist_.push_back(curr_lateral_rmse);
   psi_ff_history_.push_back(psi_ff_correction_);
+
+  if (!improved_on_all){
+    CLOG(DEBUG, "feedback_linearization.ilc")
+        << "Current trial did not meaningfully improve on every trial in "
+        << "the last " << lookback_window_ << ". Converged, falling back to "
+        << "best RMSE in window: " << best_lateral_rmse;
+    last_best = best_idx;
+  } else {
+    CLOG(DEBUG, "feedback_linearization.ilc") << "Improvement detected over every trial in window.";
+  }
+
   return last_best;
 }
 
