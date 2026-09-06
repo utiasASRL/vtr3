@@ -90,7 +90,7 @@ class ILCFeedbackLinearizationPathTracker
   const Config::ConstPtr config_;
   bool converged_=false;
   // How deep in the history we should look before latching
-  int lookback_window_=3;
+  int lookback_window_=2;
   // Convergence tolerance on RMSE (meters) 
   double conv_tol_ = 5e-3;
 
