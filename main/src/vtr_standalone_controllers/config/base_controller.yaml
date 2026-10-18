@@ -1,7 +1,0 @@
-/**:
-  ros__parameters:
-    controller_type: passthrough
-    control_period_ms: 100
-    path_topic: path
-    odometry_topic: odometry
-    command_topic: command
