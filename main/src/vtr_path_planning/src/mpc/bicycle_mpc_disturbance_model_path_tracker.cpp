@@ -25,24 +25,19 @@
 #include <yaml-cpp/yaml.h>
 
 namespace{
-  Eigen::Vector3d arrayToV3(const std::array<double, 3>& arr){
-    return Eigen::Vector3d(arr[0], arr[1], arr[2]);
+  lbnmpc::State toState(const std::array<double, 3>& arr){
+    return lbnmpc::State(arr[0], arr[1], arr[2]);
   }
-  Eigen::VectorXd arrayToVX(const std::array<double, 2>& arr){
-    Eigen::VectorXd v(2);
-    v << arr[0], arr[1];
-    return v;
+  lbnmpc::Input toInput(const std::array<double, 2>& arr){
+    return lbnmpc::Input(arr[0], arr[1]);
   }
-  Eigen::VectorXd arrayToVX(const std::array<double, 3>& arr){
-    Eigen::VectorXd v(3);
-    v << arr[0], arr[1], arr[2];
-    return v;
+  lbnmpc::Input toInput(const casadi::DM& dm){
+    return lbnmpc::Input(dm(0).scalar(), dm(1).scalar());
   }
 }
 
 namespace vtr::path_planning {
 
-// Configure the class as a ROS2 node, get configurations from the ros parameter server
 
 auto BicycleMPCDisturbanceModelPathTracker::Config::loadConfig(BicycleMPCDisturbanceModelPathTracker::Config::Ptr config, 
 		           const rclcpp::Node::SharedPtr& node,
@@ -54,13 +49,17 @@ auto BicycleMPCDisturbanceModelPathTracker::Config::loadConfig(BicycleMPCDisturb
   config->vertex_range = node->declare_parameter<int>(prefix + ".dist_model.vertex_range", config->vertex_range);
   config->velocity_bin_range = node->declare_parameter<int>(prefix + ".dist_model.velocity_bin_range", config->velocity_bin_range);
   config->n_gp_inputs = node->declare_parameter<int>(prefix + ".dist_model.n_gp_inputs", config->n_gp_inputs);
+  config->dt = node->declare_parameter<double>(prefix + ".dist_model.dt", config->dt);
+  config->alpha_v = node->declare_parameter<double>(prefix + ".dist_model.alpha_v", config->alpha_v);
+  config->alpha_psi = node->declare_parameter<double>(prefix + ".dist_model.alpha_psi", config->alpha_psi);
+  config->gn_max_iters = node->declare_parameter<int>(prefix + ".dist_model.gn_max_iters", config->gn_max_iters);
 }
 
 auto BicycleMPCDisturbanceModelPathTracker::Config::fromROS(const rclcpp::Node::SharedPtr& node, const std::string& prefix) -> Ptr {
   auto config = std::make_shared<Config>();
 
   auto base_config = std::static_pointer_cast<BicycleMPCPathTracker::Config>(config);
-  *base_config =  *BicycleMPCTracker::Config::fromROS(node, prefix);
+  *base_config =  *BicycleMPCPathTracker::Config::fromROS(node, prefix);
   loadConfig(config, node, prefix);
 
   CLOG(INFO, "cbit.control") << "Loaded BicycleMPCDisturbanceModelPathTracker config from ROS parameters";
@@ -71,6 +70,10 @@ auto BicycleMPCDisturbanceModelPathTracker::Config::fromROS(const rclcpp::Node::
   CLOG(INFO, "cbit.control") << "Vertex range: " << config->vertex_range;
   CLOG(INFO, "cbit.control") << "Velocity bin range: " << config->velocity_bin_range;
   CLOG(INFO, "cbit.control") << "Number of GP inputs: " << config->n_gp_inputs;
+  CLOG(INFO, "cbit.control") << "Nominal model dt: " << config->dt
+                             << ", alpha_v: " << config->alpha_v
+                             << ", alpha_psi: " << config->alpha_psi;
+  CLOG(INFO, "cbit.control") << "Gauss-Newton max iterations: " << config->gn_max_iters;
 
   return config;
 }
@@ -80,9 +83,13 @@ BicycleMPCDisturbanceModelPathTracker::BicycleMPCDisturbanceModelPathTracker(con
                                const tactic::GraphBase::Ptr& graph,
                                const Callback::Ptr& callback)
     : BicycleMPCPathTracker(config, robot_state, graph, callback),
-    config_(config), 
-    solver_{config_->mpc_verbosity} {
+    config_(config) {
       CLOG(DEBUG, "cbit.control") << "Constructed Bicycle tracker";
+
+    model_.L = config_->wheelbase;
+    model_.dt = config_->dt;
+    model_.alpha_v = config_->alpha_v;
+    model_.alpha_psi = config_->alpha_psi;
 
     std::ifstream file(config->csv_path);
     std::string line;
@@ -102,48 +109,57 @@ BicycleMPCDisturbanceModelPathTracker::BicycleMPCDisturbanceModelPathTracker(con
       loadDisturbanceSamples();
     }
 
-    loadGPHyperparams(config->gp_hyperparam_path);
-
-    if (!constructGPAlphas()) {
+    gp_enabled_ = loadGPHyperparams(config->gp_hyperparam_path);
+    if (!gp_enabled_) {
       CLOG(WARNING, "cbit.control")
-          << "Failed to construct GP alphas (missing/invalid hyperparameters?) -- "
-          << "GP correction will be unavailable until this is resolved.";
+          << "GP hyperparameters missing or invalid -- "
+          << "the MPC will run on the nominal model only.";
     }
 }
 
 BicycleMPCDisturbanceModelPathTracker::~BicycleMPCDisturbanceModelPathTracker() {}
 
-void BicycleMPCDisturbanceModelPathTracker::loadGPHyperparams(const std::string& path) {
+bool BicycleMPCDisturbanceModelPathTracker::loadGPHyperparams(const std::string& path) {
   YAML::Node root;
   try {
     root = YAML::LoadFile(path);
   } catch (const YAML::Exception& e) {
     CLOG(WARNING, "cbit.control") << "Failed to parse GP hyperparameter YAML: " << e.what();
-    return;
+    return false;
   }
 
+  // Written by scripts/fit_disturbance_gp.py, one entry per output dimension
   static const std::array<std::string, 3> kDimKeys = {"x", "y", "yaw"};
 
+  lbnmpc::DisturbanceGP::Params params;
   for (size_t dim = 0; dim < kDimKeys.size(); ++dim) {
     const auto& key = kDimKeys[dim];
     if (!root[key]) {
       CLOG(WARNING, "cbit.control") << "GP hyperparameter file missing dimension: " << key;
-      continue;
+      return false;
     }
     try {
       const auto& entry = root[key];
-      GPHyperParams params;
-      params.length_scales   = entry["length_scales"].as<std::vector<double>>();
-      params.output_variance = entry["sigma_f2"].as<double>();
-      params.noise_variance  = entry["sigma_n2"].as<double>();
-      gp_hyperparams_[dim] = std::move(params);
+      const auto length_scales = entry["length_scales"].as<std::vector<double>>();
+      if (length_scales.size() != lbnmpc::kNumFeat) {
+        CLOG(WARNING, "cbit.control")
+            << "Expected " << lbnmpc::kNumFeat << " length scales for dimension '" << key
+            << "', got " << length_scales.size();
+        return false;
+      }
+      params.ell[dim] = Eigen::Map<const lbnmpc::Feat>(length_scales.data());
+      params.sf2(dim) = entry["sigma_f2"].as<double>();
+      params.sn2(dim) = entry["sigma_n2"].as<double>();
     } catch (const YAML::Exception& e) {
       CLOG(WARNING, "cbit.control")
           << "Malformed entry for dimension '" << key << "' in GP hyperparameter file: " << e.what();
+      return false;
     }
   }
 
+  gp_ = lbnmpc::DisturbanceGP(params);
   CLOG(INFO, "cbit.control") << "Loaded GP hyperparameters from " << path;
+  return true;
 }
 
 
@@ -199,8 +215,8 @@ void BicycleMPCDisturbanceModelPathTracker::loadDisturbanceSamples() {
 
     disturbance_samples_.push_back(sample);
 
-    // Populate bins with FIFO eviction
-    BinKey key{sample.vertex_id, velocityBin(sample.v_k_m1[0])};
+    // Populate bins with FIFO eviction, binned by commanded speed (Ostafew, 2014)
+    BinKey key{sample.vertex_id, velocityBin(sample.u_k[0])};
     auto& bin = bins_[key];
     bin.push_back(sample);
     if (static_cast<int>(bin.size()) > config_->bin_size) {
@@ -250,144 +266,39 @@ DisturbanceSample BicycleMPCDisturbanceModelPathTracker::parseDisturbanceSample(
   return sample;
 }
 
-namespace {
-// Compute Alpha for GP computation in c++ for speedup
-Eigen::VectorXd computeGpAlpha(
-    const Eigen::MatrixXd& A_local,
-    const Eigen::VectorXd& g_local,
-    const Eigen::VectorXd& valid_mask,
-    const Eigen::VectorXd& length_scales,
-    double sigma_f2,
-    double sigma_n2) {
+std::vector<lbnmpc::Experience> BicycleMPCDisturbanceModelPathTracker::selectLocalExperiences(double v_ref) const {
+  std::vector<lbnmpc::Experience> data;
+  const int v_bin = velocityBin(v_ref);
 
-  const int n = A_local.rows();
-
-  // A_ell = A_local ./ length_scales  (broadcast length_scales across rows)
-  Eigen::MatrixXd A_ell = A_local.array().rowwise() / length_scales.array().transpose();
-
-  // sq_norms(i) = ||A_ell.row(i)||^2
-  Eigen::VectorXd sq_norms = A_ell.rowwise().squaredNorm();
-
-  // pairwise squared distances: sq_norms_i + sq_norms_j - 2*A_ell_i . A_ell_j
-  Eigen::MatrixXd sqdist = sq_norms.replicate(1, n)
-                          + sq_norms.transpose().replicate(n, 1)
-                          - 2.0 * (A_ell * A_ell.transpose());
-
-  Eigen::MatrixXd K = sigma_f2 * (-0.5 * sqdist.array()).exp();
-
-  // mask out invalid rows/cols: K *= valid_mask * valid_mask^T
-  Eigen::MatrixXd mask_outer = valid_mask * valid_mask.transpose();
-  K = K.cwiseProduct(mask_outer);
-
-  // K += sigma_n2 * diag(valid_mask) + diag(1 - valid_mask)  (dummy 1s on invalid diagonal)
-  for (int i = 0; i < n; ++i) {
-    K(i, i) += sigma_n2 * valid_mask(i) + (1.0 - valid_mask(i));
+  // Vertices the horizon reaches, padded by vertex_range, ordered outward from the
+  // current vertex (ahead before behind)
+  const int first = std::max(0, std::min(horizon_sid_first_, sid_) - config_->vertex_range);
+  const int last = std::max(horizon_sid_last_, sid_) + config_->vertex_range;
+  std::vector<int> vertex_ids;
+  for (int d = 0; sid_ + d <= last || sid_ - d >= first; ++d) {
+    if (sid_ + d <= last) vertex_ids.push_back(sid_ + d);
+    if (d > 0 && sid_ - d >= first) vertex_ids.push_back(sid_ - d);
   }
 
-  Eigen::VectorXd g_masked = g_local.cwiseProduct(valid_mask);
-
-  // alpha = K^-1 * g_masked
-  return K.ldlt().solve(g_masked);
-}
-}  // namespace
-
-bool BicycleMPCDisturbanceModelPathTracker::getLocalDataset(
-    int vertex_id, double v_cmd,
-    Eigen::MatrixXd& A_local,
-    Eigen::VectorXd& valid_mask,
-    Eigen::MatrixXd& G_local) const {
-  const BinKey key{vertex_id, velocityBin(v_cmd)};
-  const auto it = bins_.find(key);
-  if (it == bins_.end() || it->second.empty()) {
-    return false;
-  }
-
-  const auto& bin = it->second;
-  const int n_gp_inputs = config_->n_gp_inputs;
-  const int n_have = static_cast<int>(bin.size());
-  const int n_take = std::min(n_have, n_gp_inputs);
-
-  A_local = Eigen::MatrixXd::Zero(n_gp_inputs, 9);  // GP_INPUTS: x_k(3), v_k_m1(2), u_k(2), u_k_m1(2)
-  G_local = Eigen::MatrixXd::Zero(n_gp_inputs, 3);   // columns: x, y, yaw disturbance
-  valid_mask = Eigen::VectorXd::Zero(n_gp_inputs);
-
-  auto sample_it = bin.rbegin();
-  for (int row = 0; row < n_take; ++row, ++sample_it) {
-    const auto& s = *sample_it;
-
-    A_local(row, 0) = s.x_k[0];
-    A_local(row, 1) = s.x_k[1];
-    A_local(row, 2) = s.x_k[2];
-    A_local(row, 3) = s.v_k_m1[0];
-    A_local(row, 4) = s.v_k_m1[1];
-    A_local(row, 5) = s.u_k[0];
-    A_local(row, 6) = s.u_k[1];
-    A_local(row, 7) = s.u_k_m1[0];
-    A_local(row, 8) = s.u_k_m1[1];
-
-    const Eigen::Vector3d x_k_p1_obs = arrayToV3(s.x_k_p1);
-    const Eigen::Vector3d x_k_p1_bar = BicycleKinematicModel(
-        arrayToVX(s.x_k), arrayToVX(s.u_k), arrayToVX(s.u_k_m1),
-        config_->dt, config_->alpha_v, config_->alpha_psi, config_->wheelbase);
-
-
-    G_local(row, 0) = x_k_p1_obs[0] - x_k_p1_bar[0];
-    G_local(row, 1) = x_k_p1_obs[1] - x_k_p1_bar[1];
-    G_local(row, 2) = x_k_p1_obs[2] - x_k_p1_bar[2];
-
-    valid_mask(row) = 1.0;
-  }
-
-  return true;
-}
-
-bool BicycleMPCDisturbanceModelPathTracker::constructGPAlphas() {
-  bool any_ok = false;
-
-  for (const auto& [key, bin] : bins_) {
-    if (bin.empty()) continue;
-    const int vertex_id = key.first;
-    const double v_repr = bin.back().v_k_m1[0];
-
-    Eigen::MatrixXd A_local, G_local;
-    Eigen::VectorXd valid_mask;
-    if (!getLocalDataset(vertex_id, v_repr, A_local, valid_mask, G_local)) {
-      continue;
-    }
-
-    PrecomputedGPAlphas entry;
-    entry.A_local = A_local;
-    entry.valid_mask = valid_mask;
-
-    static const std::array<std::string, 3> kDimKeys = {"x", "y", "yaw"};
-    bool dims_ok = true;
-    for (size_t dim = 0; dim < 3; ++dim) {
-      const auto& hp = gp_hyperparams_[dim];
-      if (hp.length_scales.empty()) {
-        CLOG(WARNING, "cbit.control")
-            << "Missing GP hyperparameters for dimension '" << kDimKeys[dim]
-            << "', skipping alpha construction for vertex " << vertex_id;
-        dims_ok = false;
-        break;
+  // Speed bin for the remaining values
+  for (int db = 0; db <= config_->velocity_bin_range; ++db) {
+    for (const int bin_id : {v_bin + db, v_bin - db}) {
+      for (const int vertex_id : vertex_ids) {
+        const auto it = bins_.find(BinKey{vertex_id, bin_id});
+        if (it == bins_.end()) continue;
+        for (auto s = it->second.rbegin(); s != it->second.rend(); ++s) {
+          if (static_cast<int>(data.size()) >= config_->n_gp_inputs) return data;
+          const auto x_k = toState(s->x_k);
+          const auto u_k = toInput(s->u_k);
+          const auto u_k_m1 = toInput(s->u_k_m1);
+          data.push_back({lbnmpc::features(x_k, toInput(s->v_k_m1), u_k, u_k_m1),
+                          lbnmpc::residual(model_, x_k, u_k, u_k_m1, toState(s->x_k_p1))});
+        }
       }
-      Eigen::VectorXd length_scales = Eigen::Map<const Eigen::VectorXd>(
-          hp.length_scales.data(), hp.length_scales.size());
-      const Eigen::VectorXd g_dim = G_local.col(dim);
-      entry.alpha[dim] = computeGpAlpha(
-          A_local, g_dim, valid_mask, length_scales,
-          hp.output_variance, hp.noise_variance);
+      if (db == 0) break;
     }
-    if (!dims_ok) continue;
-
-    gp_alpha_cache_[key] = std::move(entry);
-    any_ok = true;
   }
-
-  CLOG(INFO, "cbit.control")
-      << "Constructed GP alphas for " << gp_alpha_cache_.size()
-      << " (vertex_id, velocity_bin) pairs.";
-
-  return any_ok;
+  return data;
 }
 
 int BicycleMPCDisturbanceModelPathTracker::velocityBin(double v_cmd) const {
@@ -396,11 +307,10 @@ int BicycleMPCDisturbanceModelPathTracker::velocityBin(double v_cmd) const {
   return bin_index;
 }
 
-
-
 void BicycleMPCDisturbanceModelPathTracker::loadMPCConfig(
-    CasadiBicycleGpMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel, const bool isReversing) {
+    CasadiBicycleMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel, const bool isReversing) {
   // Set the MPC parameters based on the configuration
+  mpc_config->DT           = config_->dt;
   mpc_config->VF           = config_->forward_vel;
   mpc_config->vel_max(0)   = isReversing ? 0.0 : config_->max_lin_vel;
   mpc_config->vel_min(0)   = isReversing ? -config_->max_lin_vel : 0.0;
@@ -434,7 +344,7 @@ void BicycleMPCDisturbanceModelPathTracker::loadMPCConfig(
 }
 
 CasadiMPC::Config::Ptr BicycleMPCDisturbanceModelPathTracker::getMPCConfig(Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel, const bool isReversing) {
-  auto mpc_config = std::make_shared<CasadiBicycleGpMPC::Config>();
+  auto mpc_config = std::make_shared<CasadiBicycleMPC::Config>();
   loadMPCConfig(mpc_config, w_p_r_in_r, applied_vel, isReversing);
   return mpc_config;
 }
@@ -444,7 +354,6 @@ void BicycleMPCDisturbanceModelPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
                          const double state_p,
                          RobotState& robot_state,
                          const tactic::Timestamp& t) {
-  auto mpc_config = std::static_pointer_cast<CasadiBicycleGpMPC::Config>(mpcConfig);
   BicycleMPCPathTracker::loadMPCPath(mpcConfig, T_w_p, T_p_r_extp, state_p, robot_state, t);
   auto& chain = robot_state.chain.ptr();
 
@@ -452,18 +361,44 @@ void BicycleMPCDisturbanceModelPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
       getChainInfo(*chain);
   
   // We have not yet recorded any of the new info, so x is x_{k+1} - as such, we record a sample and progress one step
-  recordDisturbanceSample(T_p_r_extp, w_p_r_in_r);
+  recordDisturbanceSample(T_w_p, T_p_r_extp, w_p_r_in_r);
+
+  horizon_vertices_.clear();
+  const double reach = config_->max_lin_vel * mpcConfig->DT * mpcConfig->N + 1.0;
+  const auto T_p_w = T_w_p.inverse();
+  auto lock = chain->guard();
+  const unsigned first = curr_sid > 0 ? curr_sid - 1 : 0;
+  horizon_sid_first_ = static_cast<int>(first);
+  horizon_sid_last_ = static_cast<int>(curr_sid);
+  for (unsigned i = first; i < chain->size(); ++i) {
+    const auto v = tf_to_global(T_p_w * chain->pose(i));
+    if (i > curr_sid && std::hypot(v[0], v[1]) > reach) break;
+    horizon_vertices_.emplace_back(v[0], v[1], v[2]);
+    horizon_sid_last_ = static_cast<int>(i);
+  }
 
   sid_ = curr_sid;
 }
 
-void BicycleMPCDisturbanceModelPathTracker::recordDisturbanceSample(lgmath::se3::Transformation T_p_r, Eigen::Matrix<double, 6, 1> w_p_r_in_r){
-  auto lin_vel = w_p_r_in_r.head(3).norm();
-  //Yaw rate
-  auto ang_vel = w_p_r_in_r(5);
-  std::array<double, 2> v_k = {lin_vel, ang_vel};
-  // SE3->vector space representation
-  auto tmp = tf_to_global(T_p_r);
+void BicycleMPCDisturbanceModelPathTracker::recordDisturbanceSample(const lgmath::se3::Transformation& T_w_p,
+                                                                    const lgmath::se3::Transformation& T_p_r,
+                                                                    const Eigen::Matrix<double, 6, 1>& w_p_r_in_r){
+  // Signed forward speed and yaw rate (w_p_r_in_r is the negated body twist)
+  std::array<double, 2> v_k = {-w_p_r_in_r(0), -w_p_r_in_r(5)};
+  // Current pose in the current trunk frame
+  const auto x_curr = tf_to_global(T_p_r);
+
+  // Without a previous step there is no x_k (or frame) to pair this pose with
+  if (!have_prev_sample_) {
+    v_k_m1_ = v_k;
+    x_k_ = {x_curr[0], x_curr[1], x_curr[2]};
+    T_w_p_k_ = T_w_p;
+    have_prev_sample_ = true;
+    return;
+  }
+
+  // Express x_{k+1} in the trunk frame x_k was recorded in
+  const auto tmp = tf_to_global(T_w_p_k_.inverse() * T_w_p * T_p_r);
   std::array<double, 3> x_k_p1 = {tmp[0], tmp[1], tmp[2]};
   // Construct sample from cached values
   DisturbanceSample sample;
@@ -477,12 +412,13 @@ void BicycleMPCDisturbanceModelPathTracker::recordDisturbanceSample(lgmath::se3:
   disturbance_samples_.push_back(sample);
   // Move window
   v_k_m1_ = v_k;
-  x_k_ = x_k_p1;
+  x_k_ = {x_curr[0], x_curr[1], x_curr[2]};
+  T_w_p_k_ = T_w_p;
   // Control inputs are handled in that loop
   // Append to CSV
   writeDisturbanceSample(sample);
-  // Write to bin - pop FIFO if bin is at capacity
-  BinKey key{sample.vertex_id, velocityBin(sample.v_k_m1[0])};
+  // Write to bin by commanded speed - pop FIFO if bin is at capacity
+  BinKey key{sample.vertex_id, velocityBin(sample.u_k[0])};
   auto& bin = bins_[key];
   bin.push_back(sample);
   if (static_cast<int>(bin.size()) > config_->bin_size) {
@@ -491,23 +427,88 @@ void BicycleMPCDisturbanceModelPathTracker::recordDisturbanceSample(lgmath::se3:
 }
 
 std::map<std::string, casadi::DM> BicycleMPCDisturbanceModelPathTracker::callSolver(CasadiMPC::Config::Ptr config) {
+  const auto& mpc_config = dynamic_cast<const CasadiBicycleMPC::Config&>(*config);
+  const int N = mpc_config.N;
   std::map<std::string, casadi::DM> result;
   u_k_m1_ = u_k_;
 
+  // Solver parameters for this step (weights / bounds change with direction and recovery)
+  lbnmpc::MpcParams params;
+  params.N = N;
+  params.q = Eigen::Vector3d(mpc_config.Q_lon, mpc_config.Q_lat, mpc_config.Q_th);
+  params.r = Eigen::Vector2d(mpc_config.R1, mpc_config.R2);
+  params.r_acc = Eigen::Vector2d(mpc_config.Acc_R1, mpc_config.Acc_R2);
+  params.u_min = toInput(mpc_config.vel_min);
+  params.u_max = toInput(mpc_config.vel_max);
+  params.du_max = lbnmpc::Input(mpc_config.lin_acc_max * mpc_config.DT, mpc_config.ang_acc_max * mpc_config.DT);
+  params.max_iters = config_->gn_max_iters;
+
+  // Reference, per-step weights, and a forced stop past the end of path
+  lbnmpc::Horizon ref;
+  const lbnmpc::State x0(mpc_config.T0(0).scalar(), mpc_config.T0(1).scalar(), mpc_config.T0(2).scalar());
+  ref.x.push_back(x0);
+  for (int k = 0; k < N; ++k) {
+    const auto& pose = mpc_config.reference_poses.at(k);
+    ref.x.emplace_back(pose(0).scalar(), pose(1).scalar(), pose(2).scalar());
+    ref.w.push_back(mpc_config.cost_weights.at(k).scalar());
+  }
+  ref.vertices = horizon_vertices_;
+  ref.u_lb.assign(N, params.u_min);
+  ref.u_ub.assign(N, params.u_max);
+  if (mpc_config.eop_index >= 0 && !mpc_config.recovery) {
+    for (int k = mpc_config.eop_index; k < N; ++k) {
+      ref.u_lb[k](0) = 0.0;
+      ref.u_ub[k](0) = 0.0;
+    }
+  }
+
+  // Refit the GP on experiences local to the current vertex and reference speed
+  if (gp_enabled_) {
+    gp_.fit(selectLocalExperiences(mpc_config.VF));
+  }
+
+  // u_{k-1} and the measured velocity at x0, in the same form the GP was trained on
+  const lbnmpc::Input u_prev = toInput(u_k_);
+  const lbnmpc::Input m0 = toInput(v_k_m1_);
+
+  // Warm start from the shifted previous solution
+  std::vector<lbnmpc::Input> U_warm(N, u_prev);
+  if (static_cast<int>(warm_U_.size()) == N) {
+    for (int k = 0; k < N; ++k) U_warm[k] = warm_U_[std::min(k + 1, N - 1)];
+  }
+
   try {
     CLOG(INFO, "cbit.control") << "Attempting to solve the MPC problem";
-    result = solver_.solve(*config);
-    CLOG(INFO, "cbit.control") << "Solver called";
-    if (std::abs(result["vel"](casadi::Slice(),0).get_elements()[0]) < 0.0001){
+    const lbnmpc::GaussNewtonMpc solver(model_, params, gp_enabled_ ? &gp_ : nullptr);
+    const auto sol = solver.solve(x0, u_prev, m0, ref, U_warm);
+    CLOG(INFO, "cbit.control") << "Solver called. Cost: " << sol.cost << ", iterations: " << sol.iters
+                               << ", GP training points: " << (gp_enabled_ ? gp_.localSize() : 0);
+
+    result["pose"] = casadi::DM::zeros(3, N + 1);
+    result["vel"] = casadi::DM::zeros(2, N);
+    bool finite = std::isfinite(sol.cost);
+    for (int k = 0; k <= N; ++k) {
+      for (int i = 0; i < 3; ++i) result["pose"](i, k) = sol.X[k](i);
+      finite &= sol.X[k].allFinite();
+    }
+    for (int k = 0; k < N; ++k) {
+      for (int i = 0; i < 2; ++i) result["vel"](i, k) = sol.U[k](i);
+      finite &= sol.U[k].allFinite();
+    }
+    if (!finite) {
+      throw std::runtime_error("Non-finite Gauss-Newton solution.");
+    }
+    if (std::abs(sol.U[0](0)) < 0.0001){
       throw std::invalid_argument("Velocity too low.");
     }
+    warm_U_ = sol.U;
     success_count += 1;
     if(success_count > config_->recovery_steps){
         failure_count = 0;
     }
   } catch (std::exception& e) {
       CLOG(WARNING, "cbit.control")
-          << "casadi failed! " << e.what() << ". Incrementing failure count. Current count: " << failure_count;
+          << "Gauss-Newton MPC failed! " << e.what() << ". Incrementing failure count. Current count: " << failure_count;
       failure_count += 1;
       // Only reset success count if we are not actively trying to recover
       // If we are failing consistently when recovering, we should just keep trying.
@@ -515,17 +516,12 @@ std::map<std::string, casadi::DM> BicycleMPCDisturbanceModelPathTracker::callSol
           success_count = 0;
       }
       u_k_ = std::array<double, 2>({0.0,0.0});
-      throw e;
+      warm_U_.clear();
+      throw;
   }
-  
-  u_k_ = casadiResToControlVec(result);
-  return result;
-}
 
-std::array<double, 2> BicycleMPCDisturbanceModelPathTracker::casadiResToControlVec(std::map<std::string, casadi::DM> result){
-  const auto inputs = result["vel"](casadi::Slice(), 0).get_elements();
-  std::array<double, 2> u = {inputs[0], inputs[1]};
-  return u;
+  u_k_ = {warm_U_[0](0), warm_U_[0](1)};
+  return result;
 }
 
 }  // namespace vtr::path_planning

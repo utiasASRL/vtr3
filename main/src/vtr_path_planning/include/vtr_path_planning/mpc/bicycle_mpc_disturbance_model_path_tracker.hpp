@@ -23,6 +23,8 @@
 #include <vtr_path_planning/mpc/bicycle_mpc_path_tracker.hpp>
 #include <vtr_path_planning/mpc/casadi_path_planners.hpp>
 #include <vtr_path_planning/mpc/speed_scheduler.hpp>
+#include <vtr_path_planning/mpc/custom_gn_solver/gn_mpc.hpp>
+#include <deque>
 #include <iostream>
 #include <fstream>
 
@@ -43,18 +45,6 @@ struct DisturbanceSample {
   int vertex_id;
   int trial_id;
 };
-
-struct GPHyperParams {
-  std::vector<double> length_scales;
-  double noise_variance;
-  double output_variance;
-};
-
-struct PrecomputedGPAlphas {
-  Eigen::MatrixXd A_local;      // (n x input_size)
-  Eigen::VectorXd valid_mask;   // (n)
-  std::array<Eigen::VectorXd, 3> alpha;  // one per dimension: x, y, yaw
-};
 }
 
 class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
@@ -73,9 +63,13 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
     int velocity_bin_range = 2;
     int n_gp_inputs = 350;
 
+    // Nominal model -- must match what the GP hyperparameters were fit against
     double dt = 0.25;
     double alpha_v = 0.4;
     double alpha_psi = 0.9;
+
+    // Gauss-Newton solver
+    int gn_max_iters = 8;
 
     std::string gp_hyperparam_path = "";
 
@@ -96,7 +90,7 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
  protected:
  
   void loadMPCConfig(
-      CasadiBicycleGpMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel,
+      CasadiBicycleMPC::Config::Ptr mpc_config, Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel,
                             const bool isReversing);
 
   virtual CasadiMPC::Config::Ptr getMPCConfig(Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel,
@@ -118,11 +112,13 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
 
   void writeDisturbanceSample(const DisturbanceSample& sample);
 
-  void loadGPHyperparams(const std::string& path);
-
-  bool constructGPAlphas();
+  bool loadGPHyperparams(const std::string& path);
 
   int velocityBin(double v_cmd) const;
+
+  // Experiences from bins at the vertices the horizon reaches (padded by vertex_range)
+  // and near the reference speed, newest first
+  std::vector<lbnmpc::Experience> selectLocalExperiences(double v_ref) const;
 
   // CSV to dump / read previous experiences from
   std::ofstream csv_writer_; 
@@ -130,9 +126,17 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
   int failure_count = 0;
   int success_count = 0;
   Config::ConstPtr config_;
-  CasadiBicycleGpMPC solver_;
-  // One hyperparam set for each dimension
-  std::array<GPHyperParams, 3> gp_hyperparams_;
+  // Gauss-Newton MPC with the GP disturbance model in the loop
+  lbnmpc::KinematicBicycle model_;
+  lbnmpc::DisturbanceGP gp_;
+  bool gp_enabled_ = false;
+  // Previous solution, shifted to warm start the next solve
+  std::vector<lbnmpc::Input> warm_U_;
+  // Path vertices the horizon can reach, in the trunk frame the MPC solves in
+  std::vector<lbnmpc::State> horizon_vertices_;
+  // Sequence ids spanned by horizon_vertices_ (inclusive)
+  int horizon_sid_first_ = 0;
+  int horizon_sid_last_ = 0;
   std::vector<DisturbanceSample> disturbance_samples_;
   // Bin experiences according to Ostafew, 2014, by vertex id and velocity
   using BinKey = std::pair<int, int>;  // (vertex_id, velocity_bin)
@@ -143,19 +147,15 @@ class BicycleMPCDisturbanceModelPathTracker : public BicycleMPCPathTracker {
   };
   std::unordered_map<BinKey, std::deque<DisturbanceSample>, BinKeyHash> bins_;
 
-  std::unordered_map<BinKey, PrecomputedGPAlphas, BinKeyHash> gp_alpha_cache_;
-
-  bool getLocalDataset(int vertex_id, double v_cmd,
-                        Eigen::MatrixXd& A_local,
-                        Eigen::VectorXd& valid_mask,
-                        Eigen::MatrixXd& G_local) const;
-
-  void recordDisturbanceSample(lgmath::se3::Transformation T_p_r_extp, Eigen::Matrix<double, 6, 1> w_p_r_in_r);
-
-  std::array<double,2> casadiResToControlVec(std::map<std::string, casadi::DM> result);
+  void recordDisturbanceSample(const lgmath::se3::Transformation& T_w_p,
+                               const lgmath::se3::Transformation& T_p_r_extp,
+                               const Eigen::Matrix<double, 6, 1>& w_p_r_in_r);
 
   double last_v_ = 0.0;
   std::array<double, 3> x_k_ = {0.0, 0.0, 0.0};
+  // Trunk (path) frame x_k_ is expressed in; x_{k+1} is recorded in this frame too
+  lgmath::se3::Transformation T_w_p_k_;
+  bool have_prev_sample_ = false;
   std::array<double, 2> v_k_m1_ = {0.0, 0.0};
   std::array<double, 2> u_k_ = {0.0, 0.0};
   std::array<double, 2> u_k_m1_ = {0.0, 0.0};
