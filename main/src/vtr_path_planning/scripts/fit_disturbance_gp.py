@@ -19,7 +19,7 @@ def kinematicModel(x, u, u_km1, dt, alpha=[0.4, 0.9], L=0.65):
   dx_kp1_bar = dt * np.array([weighted_v*cos(theta), weighted_v*sin(theta), weighted_v/L * tan(weighted_psi)])
   return  x + dx_kp1_bar
 
-def constructInputTargetsPairs(data, dt):
+def constructInputTargetsPairs(data, dt, L, alpha):
   X = data[GP_INPUTS]
 
   # construct expected state from nominal model
@@ -27,7 +27,7 @@ def constructInputTargetsPairs(data, dt):
   u_ks = data[['u_k[0]', 'u_k[1]']].values
   u_k_m1s = data[['u_k_m1[0]', 'u_k_m1[1]']].values
   x_nxt_bar = np.array([
-      kinematicModel(x, u_k, u_km1, dt) for x, u_k, u_km1 in zip(x_ks, u_ks, u_k_m1s)
+      kinematicModel(x, u_k, u_km1, dt, alpha=alpha, L=L) for x, u_k, u_km1 in zip(x_ks, u_ks, u_k_m1s)
   ])
   x_nxt_true = data[OBSERVED_STATE].values
   y = x_nxt_true - x_nxt_bar     # shape (N, 3)
@@ -36,8 +36,11 @@ def constructInputTargetsPairs(data, dt):
   return X, y
 
 def fitAndGetParams(X, y, num_restarts=0):
-  kernel = ConstantKernel(1.0, (1e-3, 1e3)) * RBF(length_scale=np.ones(X.shape[1]), length_scale_bounds=(1e-2, 1e2)) \
-         + WhiteKernel(noise_level=1e-2, noise_level_bounds=(1e-5, 1e1))
+  # Residuals are typically mm-scale per step, so scale the signal / noise variance
+  # initial values and bounds to the data rather than using fixed O(1) bounds
+  var_y = max(float(np.var(y)), 1e-12)
+  kernel = ConstantKernel(var_y, (1e-4 * var_y, 1e2 * var_y)) * RBF(length_scale=np.ones(X.shape[1]), length_scale_bounds=(1e-2, 1e2)) \
+         + WhiteKernel(noise_level=0.1 * var_y, noise_level_bounds=(1e-6 * var_y, 1e1 * var_y))
   model= gp.GaussianProcessRegressor(n_restarts_optimizer=num_restarts, kernel=kernel, normalize_y=False)
   model.fit(X, y)
   kernel = model.kernel_
@@ -81,6 +84,9 @@ def parse_args():
   parser = argparse.ArgumentParser(description="Fit a Gaussian Process model to disturbance data - one per dimensions (x, y, yaw)")
   parser.add_argument("--data_file", type=str, required=True, help="Path to the CSV file containing disturbance data")
   parser.add_argument("--dt", type=float, required=True, help="Control period (s) the data was logged at, for the nominal model's discrete-time integration")
+  parser.add_argument("--wheelbase", type=float, required=True, help="Wheelbase (m) of the nominal model; must match the tracker's mpc.wheelbase")
+  parser.add_argument("--alpha-v", type=float, default=0.4, help="First-order lag on speed in the nominal model; must match dist_model.alpha_v")
+  parser.add_argument("--alpha-psi", type=float, default=0.9, help="First-order lag on steering in the nominal model; must match dist_model.alpha_psi")
   parser.add_argument("--num-restarts", type=int, default=0, help="Number of runs to perform to find optimal hyperparams")
   parser.add_argument("--output-file", type=str, default="./gp_hyperparams.yaml")
   parser.add_argument("--eval", action='store_true', help="Whether to run evaluation and plotting for manual verification after fitting")
@@ -93,7 +99,7 @@ if __name__ == '__main__':
   print(df.columns)
   print(df.describe())
 
-  X, y = constructInputTargetsPairs(df, args.dt)
+  X, y = constructInputTargetsPairs(df, args.dt, args.wheelbase, [args.alpha_v, args.alpha_psi])
   params_by_dim = fitAllDimensions(X, y, num_restarts=args.num_restarts)
 
   writeModelParams(params_by_dim, args.output_file)
