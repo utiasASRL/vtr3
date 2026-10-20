@@ -17,6 +17,7 @@ find_package(tf2_eigen REQUIRED)
 
 find_package(lgmath REQUIRED)
 find_package(casadi REQUIRED)
+find_package(yaml_cpp_vendor REQUIRED)
 
 find_package(vtr_common REQUIRED)
 find_package(vtr_logging REQUIRED)
@@ -76,13 +77,12 @@ add_custom_target(generate_headers ALL
 )
 
 file(GLOB SRC src/mpc/*.cpp)
-list(REMOVE_ITEM SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/mpc/bicycle_mpc_disturbance_model_path_tracker.cpp")
 add_library(${PROJECT_NAME}_mpc ${SRC})
 target_link_libraries(${PROJECT_NAME}_mpc ${PROJECT_NAME}_base)
 target_link_libraries(${PROJECT_NAME}_mpc casadi)
 ament_target_dependencies(${PROJECT_NAME}_mpc
   rclcpp tf2 tf2_ros tf2_eigen
-  lgmath Python3 casadi
+  lgmath Python3 casadi yaml_cpp_vendor
   vtr_path_planning_msgs vtr_navigation_msgs
   std_msgs
 )
