@@ -94,7 +94,9 @@ void UnicycleMPCPathTrackerFollower::loadMPCConfig(
   UnicycleMPCPathTracker::loadMPCConfig(mpc_config, w_p_r_in_r, applied_vel);
   mpc_config->Q_dist = config_->q_dist;
   mpc_config->distance = config_->following_offset;
-  mpc_config->distance_margin = config_->distance_margin;
+  // Hard constraint: stay within +/- the margin of the target distance
+  mpc_config->distance_min = config_->following_offset - config_->distance_margin;
+  mpc_config->distance_max = config_->following_offset + config_->distance_margin;
 }
 
 CasadiMPC::Config::Ptr UnicycleMPCPathTrackerFollower::getMPCConfig(Eigen::Matrix<double, 6, 1> w_p_r_in_r, Eigen::Vector2d applied_vel, const bool /*isReversing*/) {

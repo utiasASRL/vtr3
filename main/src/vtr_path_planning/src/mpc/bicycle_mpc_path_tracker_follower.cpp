@@ -99,7 +99,9 @@ void BicycleMPCPathTrackerFollower::loadMPCConfig(
   BicycleMPCPathTracker::loadMPCConfig(mpc_config, w_p_r_in_r, applied_vel, isReversing);
   mpc_config->Q_dist = isReversing ? config_->r_q_dist : config_->f_q_dist;
   mpc_config->distance = config_->following_offset;
-  mpc_config->distance_margin = config_->distance_margin;
+  // Hard constraint: stay within +/- the margin of the target distance
+  mpc_config->distance_min = config_->following_offset - config_->distance_margin;
+  mpc_config->distance_max = config_->following_offset + config_->distance_margin;
   mpc_config->recovery = false;
 }
 

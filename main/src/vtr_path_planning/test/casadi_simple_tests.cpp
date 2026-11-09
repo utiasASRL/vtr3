@@ -88,6 +88,8 @@ TEST_P(CasadiTests, UnicycleFollowerMPC) {
   config.Acc_R2 = 5;
   config.Q_dist = 10;
   config.distance = 1.5;
+  config.distance_min = 0.5;
+  config.distance_max = 2.5;
 
   
   config.previous_vel = {0.0, 0.0};
@@ -173,6 +175,8 @@ TEST_P(CasadiTests, BicycleFollowerMPC) {
   config.Q_dist = 10;
   config.wheelbase = 0.65;
   config.distance = 1.5;
+  config.distance_min = 0.5;
+  config.distance_max = 2.5;
 
   
   config.previous_vel = {0.0, 0.0};
