@@ -83,6 +83,12 @@ std::ostream& operator<<(std::ostream& os, const GoalTarget& goal_target) {
     case GoalTarget::Pause:
       os << "Pause";
       return os;
+    case GoalTarget::WaitForDependency:
+      os << "WaitForDependency";
+      return os;
+    case GoalTarget::PublishDependency:
+      os << "PublishDependency";
+      return os;
   };
   return os;
 }

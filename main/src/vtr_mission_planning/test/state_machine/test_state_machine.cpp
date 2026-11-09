@@ -148,6 +148,54 @@ TEST_F(StateMachineTest, teach_merge_to_idle) {
   sm.handle(std::make_shared<Event>(Signal::AttemptClosure), true);
 }
 
+TEST_F(StateMachineTest, wait_for_dependency) {
+  StateMachine sm(tactic, route_planner, path_planner, callback);
+  ActionDependency dependency;
+  dependency.robot_id = 3;
+  dependency.event_hash = 0xDEADBEEFCAFEull;
+
+  // idle --> wait for dependency
+  sm.handle(Event::StartWaitForDependency(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Pause::WaitForDependency");
+
+  // a dependency from a different robot, or with a different hash, is ignored
+  ActionDependency wrong_robot = dependency;
+  wrong_robot.robot_id = 4;
+  sm.handle(Event::DependencyReceived(wrong_robot), true);
+  ActionDependency wrong_hash = dependency;
+  wrong_hash.event_hash += 1;
+  sm.handle(Event::DependencyReceived(wrong_hash), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Pause::WaitForDependency");
+
+  // the matching dependency ends the goal, falling back to idle
+  sm.handle(Event::DependencyReceived(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Idle");
+
+  // a dependency nobody is waiting for is not an error
+  sm.handle(Event::DependencyReceived(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Idle");
+}
+
+TEST_F(StateMachineTest, publish_dependency) {
+  StateMachine sm(tactic, route_planner, path_planner, callback);
+  ActionDependency dependency;
+  dependency.robot_id = 7;
+  dependency.event_hash = 123456789012345ull;
+
+  // idle --> publish dependency --> idle, publishing exactly once on the way
+  sm.handle(Event::PublishDependency(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Idle");
+  const auto& published =
+      std::static_pointer_cast<TestCallback>(callback)->published_dependencies;
+  ASSERT_EQ(published.size(), 1u);
+  EXPECT_EQ(published.front(), dependency);
+}
+
 int main(int argc, char** argv) {
   configureLogging("", true);
   testing::InitGoogleTest(&argc, argv);

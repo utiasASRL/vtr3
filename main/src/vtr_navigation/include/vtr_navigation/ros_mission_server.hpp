@@ -26,6 +26,7 @@
 
 #include "vtr_mission_planning/mission_server/mission_server.hpp"
 
+#include "vtr_navigation_msgs/msg/action_dependency.hpp"
 #include "vtr_navigation_msgs/msg/mission_command.hpp"
 #include "vtr_navigation_msgs/msg/server_state.hpp"
 #include "vtr_navigation_msgs/srv/server_state.hpp"
@@ -64,6 +65,10 @@ class GoalInterface<vtr_navigation_msgs::msg::GoalHandle> {
         return GoalTarget::SelectController;
       case GoalHandle::PAUSE:
         return GoalTarget::Pause;
+      case GoalHandle::WAIT_FOR_DEPENDENCY:
+        return GoalTarget::WaitForDependency;
+      case GoalHandle::PUBLISH_DEPENDENCY:
+        return GoalTarget::PublishDependency;
       default:
         return GoalTarget::Unknown;
     }
@@ -81,6 +86,12 @@ class GoalInterface<vtr_navigation_msgs::msg::GoalHandle> {
   static std::string controller_name(const GoalHandle& gh) {
     return gh.controller_name;
   }
+  static ActionDependency dependency(const GoalHandle& gh) {
+    ActionDependency dep;
+    dep.robot_id = gh.dependency.robot_id;
+    dep.event_hash = gh.dependency.event_hash;
+    return dep;
+  }
 };
 
 }  // namespace mission_planning
@@ -97,8 +108,16 @@ class ROSMissionServer : public mission_planning::MissionServer<
   using ServerState = mission_planning::ServerState;
 
   using MissionCommandMsg = vtr_navigation_msgs::msg::MissionCommand;
+  using ActionDependencyMsg = vtr_navigation_msgs::msg::ActionDependency;
   using ServerStateMsg = vtr_navigation_msgs::msg::ServerState;
   using ServerStateSrv = vtr_navigation_msgs::srv::ServerState;
+
+  /**
+   * \brief Number of action dependency events each robot keeps for replay to
+   * late-joining robots (transient local). Must exceed the number of events a
+   * robot publishes in one mission, otherwise the oldest are not replayed.
+   */
+  static constexpr size_t ACTION_DEPENDENCY_HISTORY_DEPTH = 1000;
 
   ~ROSMissionServer() override { stop(); }
 
@@ -108,6 +127,7 @@ class ROSMissionServer : public mission_planning::MissionServer<
   /// ROS callbacks
  private:
   void handleCommand(const MissionCommandMsg::SharedPtr);
+  void handleDependency(const ActionDependencyMsg::SharedPtr);
 
   /// Parent class overrides, only call from parent class
  private:
@@ -115,11 +135,14 @@ class ROSMissionServer : public mission_planning::MissionServer<
       const std::shared_ptr<ServerStateSrv::Request>,
       std::shared_ptr<ServerStateSrv::Response> response) const;
   void serverStateChanged() override;
+  void publishDependency(const mission_planning::ActionDependency&) override;
 
  private:
   rclcpp::CallbackGroup::SharedPtr callback_group_;
   rclcpp::Subscription<MissionCommandMsg>::SharedPtr mission_command_sub_;
+  rclcpp::Subscription<ActionDependencyMsg>::SharedPtr action_dependency_sub_;
   rclcpp::Publisher<ServerStateMsg>::SharedPtr server_state_pub_;
+  rclcpp::Publisher<ActionDependencyMsg>::SharedPtr action_dependency_pub_;
   rclcpp::Service<ServerStateSrv>::SharedPtr server_state_srv_;
 
  private:

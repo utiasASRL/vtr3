@@ -33,6 +33,12 @@ void ROSMissionServer::start(
   server_state_pub_ = node->create_publisher<ServerStateMsg>("server_state", 1);
   server_state_srv_ = node->create_service<ServerStateSrv>("server_state_srv", std::bind(&ROSMissionServer::serverStateSrvCallback, this, std::placeholders::_1, std::placeholders::_2), rmw_qos_profile_services_default, callback_group_);
   mission_command_sub_ = node->create_subscription<MissionCommandMsg>("mission_command", rclcpp::SystemDefaultsQoS(), std::bind(&ROSMissionServer::handleCommand, this, std::placeholders::_1), sub_opt);
+
+  // Transient local so that robots that (re)connect late are replayed every
+  // event still held in each publisher's history. Both ends must use it.
+  const auto dependency_qos = rclcpp::QoS(rclcpp::KeepLast(ACTION_DEPENDENCY_HISTORY_DEPTH)).reliable().transient_local();
+  action_dependency_pub_ = node->create_publisher<ActionDependencyMsg>("action_dependency", dependency_qos);
+  action_dependency_sub_ = node->create_subscription<ActionDependencyMsg>("action_dependency", dependency_qos, std::bind(&ROSMissionServer::handleDependency, this, std::placeholders::_1), sub_opt);
   // clang-format on
 }
 
@@ -62,6 +68,13 @@ void ROSMissionServer::handleCommand(
       if (gh.type == GoalHandle::REPEAT && gh.waypoints.size() == 0) {
         CLOG(WARNING, "mission.server") << "Issued a REPEAT Target without "
                                            "specifying a path - goal ignored";
+        return;
+      }
+
+      if ((gh.type == GoalHandle::WAIT_FOR_DEPENDENCY || gh.type == GoalHandle::PUBLISH_DEPENDENCY) &&
+          gh.dependency.robot_id > 16) {
+        CLOG(WARNING, "mission.server") << "Issued a dependency Target with invalid robot id "
+                                        << int(gh.dependency.robot_id) << " - goal ignored";
         return;
       }
 
@@ -108,6 +121,23 @@ void ROSMissionServer::handleCommand(
     default:
       return;
   }
+}
+
+void ROSMissionServer::handleDependency(
+    const ActionDependencyMsg::SharedPtr msg) {
+  mission_planning::ActionDependency dependency;
+  dependency.robot_id = msg->robot_id;
+  dependency.event_hash = msg->event_hash;
+  dependencyReceived(dependency);
+}
+
+void ROSMissionServer::publishDependency(
+    const mission_planning::ActionDependency& dependency) {
+  ActionDependencyMsg msg;
+  msg.robot_id = dependency.robot_id;
+  msg.event_hash = dependency.event_hash;
+  CLOG(INFO, "mission.server") << "Publishing action dependency " << dependency;
+  if (action_dependency_pub_) action_dependency_pub_->publish(msg);
 }
 
 void ROSMissionServer::serverStateChanged() {

@@ -68,9 +68,17 @@ std::ostream& operator<<(std::ostream& os, const Signal& signal) {
     case Signal::ContinueTeach:
       os << "ContinueTeach";
       return os;
+    case Signal::DependencyReceived:
+      os << "DependencyReceived";
+      return os;
   }
 
   // GCC seems to complain when this isn't here
+  return os;
+}
+
+std::ostream& operator<<(std::ostream& os, const ActionDependency& dep) {
+  os << "(robot " << int(dep.robot_id) << ", event " << dep.event_hash << ")";
   return os;
 }
 
@@ -114,6 +122,24 @@ Event::Ptr Event::SwitchController(const std::string& new_controller) {
   return std::make_shared<Event>(Action::NewGoal, tmp);
 }
 
+Event::Ptr Event::StartWaitForDependency(const ActionDependency& dependency) {
+  auto tmp = std::make_shared<pause::WaitForDependency>();
+  tmp->setDependency(dependency);
+  return std::make_shared<Event>(Action::NewGoal, tmp);
+}
+
+Event::Ptr Event::DependencyReceived(const ActionDependency& dependency) {
+  auto tmp = std::make_shared<Event>(Signal::DependencyReceived);
+  tmp->dependency = dependency;
+  return tmp;
+}
+
+Event::Ptr Event::PublishDependency(const ActionDependency& dependency) {
+  auto tmp = std::make_shared<mission_planning::PublishDependency>();
+  tmp->setDependency(dependency);
+  return std::make_shared<Event>(Action::NewGoal, tmp);
+}
+
 Event::Ptr Event::Reset() { return std::make_shared<Event>(Action::Reset); }
 
 Event::Ptr Event::EndGoal() { return std::make_shared<Event>(Action::EndGoal); }
@@ -132,9 +158,11 @@ std::string Event::actionName() const {
 
 std::ostream& operator<<(std::ostream& os, const Event& e) {
   if (e.goal)
-    os << "<" << e.action << ": " << *e.goal << ", " << e.signal << ">";
+    os << "<" << e.action << ": " << *e.goal << ", " << e.signal;
   else
-    os << "<" << e.action << ", " << e.signal << ">";
+    os << "<" << e.action << ", " << e.signal;
+  if (e.signal == Signal::DependencyReceived) os << " " << e.dependency;
+  os << ">";
   return os;
 }
 

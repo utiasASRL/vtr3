@@ -38,6 +38,15 @@ StateInterface::Ptr BaseState::nextStep(const StateInterface& new_state) const {
 }
 
 void BaseState::processGoals(StateMachine& state_machine, const Event& event) {
+  // A dependency that no state is waiting for is not an error (e.g. it was
+  // broadcast to every robot, or arrived after the wait was cancelled).
+  if (event.signal == Signal::DependencyReceived) {
+    CLOG(DEBUG, "mission.state_machine")
+        << "Ignoring action dependency " << event.dependency
+        << " as the current state is not waiting for it.";
+    return BaseState::processGoals(state_machine, Event());
+  }
+
   // this state does not process any goals
   if (event.signal != Signal::Continue) {
     std::stringstream ss;

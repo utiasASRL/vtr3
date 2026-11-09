@@ -47,3 +47,4 @@ class Pause : public BaseState {
 }  // namespace vtr
 
 #include "vtr_mission_planning/state_machine/states/pause/spin.hpp"
+#include "vtr_mission_planning/state_machine/states/pause/wait_for_dependency.hpp"
