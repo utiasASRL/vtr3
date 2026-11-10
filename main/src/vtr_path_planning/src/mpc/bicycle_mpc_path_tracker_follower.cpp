@@ -36,7 +36,7 @@ void BicycleMPCPathTrackerFollower::Config::loadConfig(BicycleMPCPathTrackerFoll
   config->leader_namespace = node->declare_parameter<std::string>(prefix + ".leader_namespace", config->leader_namespace);
   config->following_offset = node->declare_parameter<double>(prefix + ".follow_distance", config->following_offset);
   config->min_distance = node->declare_parameter<double>(prefix + ".min_distance", config->min_distance);
-  config->max_distance = node->declare_parameter<double>(prefix + ".min_distance", config->max_distance);
+  config->max_distance = node->declare_parameter<double>(prefix + ".max_distance", config->max_distance);
 
   config->f_q_dist = node->declare_parameter<double>(prefix + ".mpc.forward.q_dist", config->f_q_dist);
   config->r_q_dist = node->declare_parameter<double>(prefix + ".mpc.reverse.q_dist", config->r_q_dist);

@@ -36,7 +36,7 @@ void UnicycleMPCPathTrackerFollower::Config::loadConfig(UnicycleMPCPathTrackerFo
   config->leader_namespace = node->declare_parameter<std::string>(prefix + ".leader_namespace", config->leader_namespace);
   config->following_offset = node->declare_parameter<double>(prefix + ".follow_distance", config->following_offset);
   config->min_distance = node->declare_parameter<double>(prefix + ".min_distance", config->min_distance);
-  config->max_distance = node->declare_parameter<double>(prefix + ".min_distance", config->max_distance);
+  config->max_distance = node->declare_parameter<double>(prefix + ".max_distance", config->max_distance);
 
   config->q_dist = node->declare_parameter<double>(prefix + ".mpc.q_dist", config->q_dist);
 
