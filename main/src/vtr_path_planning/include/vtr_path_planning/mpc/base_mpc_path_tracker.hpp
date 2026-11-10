@@ -92,6 +92,11 @@ class BaseMPCPathTracker : public BasePathPlanner {
                             RobotState& robot_state, 
                             const tactic::Timestamp& curr_time);
 
+  /** \brief Sets cost_weights and eop_index from where the reference poses stop advancing */
+  void applyEndOfPathWeights(CasadiMPC::Config& mpcConfig,
+                             const std::vector<lgmath::se3::Transformation>& world_reference_poses,
+                             const lgmath::se3::Transformation& T_w_p) const;
+
   VisualizationUtils::Ptr vis_;  
 
  private: 

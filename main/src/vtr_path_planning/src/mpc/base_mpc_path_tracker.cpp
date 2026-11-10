@@ -267,39 +267,46 @@ void BaseMPCPathTracker::loadMPCPath(CasadiMPC::Config::Ptr mpcConfig, const lgm
         << "Adding reference pose: " << tf_to_global(T_w_p.inverse() * Tf);
   }
 
-  // Detect end of path and set the corresponding cost weight vector element to zero
-  mpcConfig->cost_weights.clear();
-  mpcConfig->cost_weights.push_back(1.0);
-  auto last_pose = (T_w_p.inverse()*referenceInfo.poses[0]).vec();
-  
+  applyEndOfPathWeights(*mpcConfig, referenceInfo.poses, T_w_p);
+
+  mpcConfig->up_barrier_q  = referenceInfo.barrier_q_max;
+  mpcConfig->low_barrier_q = referenceInfo.barrier_q_min;
+}
+
+void BaseMPCPathTracker::applyEndOfPathWeights(CasadiMPC::Config& mpcConfig,
+                                               const std::vector<lgmath::se3::Transformation>& world_reference_poses,
+                                               const lgmath::se3::Transformation& T_w_p) const {
+  // Detect end of path (consecutive reference poses that stop moving) and lower
+  // the cost weight of the poses past it
+  mpcConfig.cost_weights.clear();
+  mpcConfig.cost_weights.push_back(1.0);
+  auto last_pose = (T_w_p.inverse() * world_reference_poses[0]).vec();
+
   int end_ind = -1;
   auto weighting = 1.0;
-  for (int i = 1; i < mpcConfig->N; i++) {
-    auto curr_pose = (T_w_p.inverse() * referenceInfo.poses[i]).vec();
+  for (int i = 1; i < mpcConfig.N; i++) {
+    auto curr_pose = (T_w_p.inverse() * world_reference_poses[i]).vec();
     auto dist = (curr_pose - last_pose).norm();
     if (end_ind < 0 && dist < base_config_->end_of_path_distance_threshold) {
       end_ind = i-1;
-      weighting = (float)  1.0 / (mpcConfig->N - end_ind);
+      weighting = (float)  1.0 / (mpcConfig.N - end_ind);
       CLOG(DEBUG, "cbit.control") << "Detected end of path. Setting cost of EoP poses to: " << weighting;
     }
     else if (end_ind >= 0 && dist > base_config_->end_of_path_distance_threshold) {
       weighting = 1.0;
       for (int j = 0; j < i; j++) {
-        mpcConfig->cost_weights[j] = weighting;
+        mpcConfig.cost_weights[j] = weighting;
       }
       end_ind = -1;
       CLOG(DEBUG, "cbit.control") << "False end of path. Setting cost of EoP poses to: " << weighting;
     }
 
-    mpcConfig->cost_weights.push_back(weighting);
+    mpcConfig.cost_weights.push_back(weighting);
     last_pose = curr_pose;
   }
 
   if (end_ind == 0)
     end_ind = 1;
-  mpcConfig->eop_index = end_ind;
-
-  mpcConfig->up_barrier_q  = referenceInfo.barrier_q_max;
-  mpcConfig->low_barrier_q = referenceInfo.barrier_q_min;
+  mpcConfig.eop_index = end_ind;
 }
 }  // namespace vtr::path_planning
