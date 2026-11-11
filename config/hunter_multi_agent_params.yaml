@@ -166,6 +166,10 @@
     bicycle_mpc_follower:
       leader_namespace:
         /mr_green 
+      follow_distance: 2.0
+    bicycle_mpc_bumper:
+      leader_namespace:
+        /mr_green 
       follow_distance: 2.5
 
 
@@ -173,6 +177,10 @@
   ros__parameters:
    path_planning:
     bicycle_mpc_follower:
+      leader_namespace:
+        /prof_plum
+      follow_distance: 2.0
+    bicycle_mpc_bumper:
       leader_namespace:
         /prof_plum
       follow_distance: 2.5
