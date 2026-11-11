@@ -1,0 +1,11 @@
+# Fleet config for launch/dev_fake_two_robots.launch.yaml: two fake navigators on
+# this machine, reached as localhost:5290 and localhost:5291.
+robots:
+  localhost:5290:
+    name: "Miss Scarlet"
+    color: "#C8102E"
+    adg_id: 0
+  localhost:5291:
+    name: "Mr Green"
+    color: "#1E8C3A"
+    adg_id: 1

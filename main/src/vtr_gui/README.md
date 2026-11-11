@@ -68,6 +68,17 @@ vertex, run colours and edge weights, and the task queue view.
 
 ## Developing without a robot
 
+The quickest start is the two-robot dev session, then open
+http://localhost:5290/?robots=localhost:5290,localhost:5291:
+
+```bash
+tmuxp load $VTRSRC/launch/dev_fake_two_robots.launch.yaml
+```
+
+It runs on its own ROS domain and on ports 5290/5291, with names and colours from
+`config/fleet_dev.yaml`, so it doesn't interfere with a real navigator on the same
+machine.
+
 `fake_navigator` offers the navigator's GUI-facing topics and services on a small
 synthetic graph and simulates mission commands:
 

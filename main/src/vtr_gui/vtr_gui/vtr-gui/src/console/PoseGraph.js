@@ -28,15 +28,32 @@ export function corridorHalfWidth(type) {
 const M_PER_DEG = 111320;
 const HANDLE_R = 70;  // px from the root to the rotate and scale handles at scale 1
 
-function arrowIcon(color, theta, { hollow = false, dashed = false, label = "" } = {}) {
+/**
+ * Robot marker: an arrow in the robot's colour with a thin black outline, so it stands
+ * out on imagery and against the red graph even for a red robot.
+ *   faded  - unlocalized: the same arrow, see-through
+ *   hollow - a proposed pose (merge): outline only, dashed
+ *   cross  - link lost or navigator down: an X in the robot's colour instead of an arrow
+ */
+function arrowIcon(color, theta, { hollow = false, faded = false, cross = false, label = "" } = {}) {
   const deg = (-theta * 180) / Math.PI;
-  const svg = `<svg width="34" height="34" viewBox="-17 -17 34 34" style="transform: rotate(${deg}deg)"><path d="${ARROW}" fill="${hollow ? "var(--panel)" : color}" stroke="${color}" stroke-width="2.4" ${dashed ? 'stroke-dasharray="4 3"' : ""}/></svg>`;
+  let body;
+  if (cross) {
+    const x = "M-8,-8 L8,8 M8,-8 L-8,8";
+    body = `<path d="${x}" stroke="#000" stroke-width="7" stroke-linecap="round"/><path d="${x}" stroke="${color}" stroke-width="4.2" stroke-linecap="round"/>`;
+  } else if (hollow) {
+    body = `<path d="${ARROW}" fill="none" stroke="#000" stroke-width="4"/><path d="${ARROW}" fill="none" stroke="${color}" stroke-width="2.4" stroke-dasharray="4 3"/>`;
+  } else {
+    body = `<path d="${ARROW}" fill="${color}" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/>`;
+  }
+  const style = `transform: rotate(${cross ? 0 : deg}deg)${faded ? "; opacity: 0.4" : ""}`;
   return L.divIcon({
     className: "pg-robot",
-    html: svg + (label ? `<span class="pg-robot-label" style="color:${color}">${label}</span>` : ""),
+    html: `<svg width="34" height="34" viewBox="-17 -17 34 34" style="${style}">${body}</svg>` + (label ? `<span class="pg-robot-label" style="color:${color}">${label}</span>` : ""),
     iconSize: [34, 34], iconAnchor: [17, 17],
   });
 }
+
 // the move-graph handles use the previous GUI's icons
 const HANDLE_ICONS = { move: MoveGraphTranslationSvg, rotate: MoveGraphRotationSvg, scale: MoveGraphScaleSvg };
 const handleIcon = (kind) => L.icon({ iconUrl: HANDLE_ICONS[kind], iconSize: [28, 28], iconAnchor: [14, 14], className: "pg-handle" });
@@ -210,7 +227,7 @@ export default function PoseGraph({ store }) {
           if (rs.target_valid && rs.target_localized) {
             const tgt = tf.ll(rs.target_lat, rs.target_lng);
             L.polyline([posLL, tgt], { color, weight: 2.5, dashArray: "8 6", interactive: false }).addTo(layer);
-            L.marker(tgt, { pane: "robots", interactive: false, icon: arrowIcon(color, rs.target_theta + tf.dTheta, { hollow: true, dashed: true, label: "proposed closure" }) }).addTo(layer);
+            L.marker(tgt, { pane: "robots", interactive: false, icon: arrowIcon(color, rs.target_theta + tf.dTheta, { hollow: true, label: "proposed closure" }) }).addTo(layer);
           } else {
             const near = nearestOf(win, pos, graph);
             if (near) {
@@ -225,7 +242,7 @@ export default function PoseGraph({ store }) {
       if (pos && r.conn !== "connecting") {
         const lost = r.conn === "lost" || !r.online;
         const loc = r.robot.localized;
-        L.marker(posLL, { pane: "robots", interactive: false, opacity: op, icon: arrowIcon(color, r.robot.theta + tf.dTheta, { hollow: lost || !loc, dashed: lost || !loc }) }).addTo(layer);
+        L.marker(posLL, { pane: "robots", interactive: false, opacity: op, icon: arrowIcon(color, r.robot.theta + tf.dTheta, { cross: lost, faded: !lost && !loc }) }).addTo(layer);
       }
     }
   });

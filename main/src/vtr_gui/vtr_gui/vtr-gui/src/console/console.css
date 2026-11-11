@@ -174,8 +174,8 @@ select, .field input, .field select { font-size: 12.5px; padding: 5px 7px; borde
 .pg-host, .pg-map { position: absolute; inset: 0; }
 .pg-map { background: #1b2026; }
 .pg-host.picking .pg-map, .pg-host.picking .leaflet-interactive { cursor: crosshair; }
-.pg-edge { stroke: var(--edge); stroke-opacity: 0.95; }
-.pg-corridor { stroke: #ffffff; stroke-opacity: 0.28; }
+.pg-edge { stroke: #e3261b; stroke-opacity: 1; }   /* pose graph: red reads best on satellite imagery */
+.pg-corridor { stroke: #e3261b; stroke-opacity: 0.2; }   /* corridor width, same red as the path */
 .pg-wp { fill: #ffffff; fill-opacity: 1; stroke: #1b2026; stroke-width: 2; }
 .leaflet-tooltip.pg-wp-label { background: rgba(21, 28, 35, 0.78); color: #fff; border: 0; box-shadow: none; font: 600 11.5px var(--font-ui); padding: 1px 6px; border-radius: 4px; }
 .leaflet-tooltip.pg-wp-label::before { display: none; }
