@@ -403,7 +403,7 @@ def make_app(node_ref):
     except yaml.YAMLError as e:
       logger.error("Could not parse fleet config %s: %s", path, e)
       data = {}
-    return flask.jsonify({"robots": data.get("robots") or {}})
+    return flask.jsonify({"robots": data.get("robots") or {}, "controllers": data.get("controllers") or []})
 
   @app.route("/info")
   def info():

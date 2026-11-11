@@ -12,28 +12,46 @@
 # a spare colour, and its ADG id is its position in the console's robot list.
 #
 # adg_id must match the robot_id that robot publishes ADG events with (0-16).
+#
+# controllers (optional) lists the controllers to suggest in the console's
+# "Select controller" goal, in order. Set it per robot, or at the top level for
+# every robot that doesn't set its own. The rest of the navigator's planner
+# whitelist is still offered, under "Other controllers". Without any list the
+# console offers the whole whitelist.
+#
+# controllers: [bicycle_mpc, bicycle_mpc_follower]
+#
+# robots:
+#   plum-jetson:
+#     ...
+#     controllers: [bicycle_mpc, bicycle_mpc_follower, bicycle_mpc_bumper]
 
 robots:
   scarlet-jetson:
     name: "Miss Scarlet"
     color: "#C8102E"
     adg_id: 0
+    controllers: [bicycle_mpc, bicycle_mpc_follower, bicycle_mpc_bumper]
   green-jetson:
     name: "Mr Green"
     color: "#1E8C3A"
     adg_id: 1
+    controllers: [bicycle_mpc, bicycle_mpc_follower, bicycle_mpc_bumper]
   plum-jetson:
     name: "Prof Plum"
     color: "#8E4585"
     adg_id: 2
+    controllers: [bicycle_mpc, bicycle_mpc_follower, bicycle_mpc_bumper]
   mustard-jetson:
     name: "Col. Mustard"
     color: "#E1AD01"
     adg_id: 3
+    controllers: [bicycle_mpc, bicycle_mpc_follower, bicycle_mpc_bumper]
   peacock-jetson:
     name: "Mrs Peacock"
     color: "#2A6FDB"
     adg_id: 4
+    controllers: [bicycle_mpc, bicycle_mpc_follower, bicycle_mpc_bumper]
   # Mrs. White's #F2F2F2 is hard to see against the near-white graph edges;
   # a light grey reads better.
   # white-jetson:
@@ -44,3 +62,4 @@ robots:
     name: Warthog
     color: "#E4A010"
     adg_id: 6
+    controllers: [unicycle_mpc]

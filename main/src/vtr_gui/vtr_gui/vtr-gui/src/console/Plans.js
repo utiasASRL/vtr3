@@ -8,7 +8,7 @@ import React, { useState } from "react";
 
 import {
   S, touch, send, toast, cancelGoal, clearRobot, addRobot, removeRobot, displayName, robotColor, adgId, robotByAdg,
-  currentGoal, queuedGoals, awaitingBegin, vName, vFull, resolveVertex, vertexWindow, windowGuess, sharedGraph,
+  currentGoal, queuedGoals, awaitingBegin, localizeSucceeded, controllerChoices, vName, vFull, resolveVertex, vertexWindow, windowGuess, sharedGraph,
   graphName, onPrimaryGraph, primaryRobot,
 } from "./store";
 import { depKey, distance, eventStyle, fmtTime, goalKey } from "./util";
@@ -87,7 +87,7 @@ function pill(r) {
   if (s.server_state === "EMPTY") return s.goals.length ? [`Ready · ${s.goals.length} new`, "idle"] : ["Idle", "idle"];
   const cur = currentGoal(r);
   if (!cur) return ["Running", "ok"];
-  if (cur.type === "localize") return ["Localizing", "ok"];
+  if (cur.type === "localize") return localizeSucceeded(r) ? ["Localized", "ok"] : ["Localizing", "ok"];
   if (cur.type === "teach") {
     if (r.merge && r.merge.stage === "active") return r.robot && r.robot.target_localized ? ["Confirm merge", "wait"] : ["Merging", "pause"];
     return ["Teaching", "ok"];
@@ -296,9 +296,10 @@ function GoalRow({ r, g, status, staged }) {
       <span className="end">
         {(g.type === "wait" || g.type === "publish") && <Badge dep={g.dependency} />}
         {staged && <span className="tag" title="Runs after the next Begin">NEW</span>}
-        {(cur || status === "pending") && r.conn === "connected" &&
-          <button className="x" aria-label={`${cur ? "Cancel" : "Remove"} ${kind}`} title={cur ? "Cancel the current goal" : "Remove from queue"}
-            onClick={() => cancelGoal(r, g)}>×</button>}
+        {(cur || status === "pending") && r.conn === "connected" && (cur && g.type === "localize" && localizeSucceeded(r)
+          ? <button className="x ok" aria-label="Finish localize" title="Localized. Finish this goal" onClick={() => cancelGoal(r, g)}>{CHECK}</button>
+          : <button className="x" aria-label={`${cur ? "Cancel" : "Remove"} ${kind}`} title={cur ? "Cancel the current goal" : "Remove from queue"}
+            onClick={() => cancelGoal(r, g)}>×</button>)}
       </span>
       {prog}
     </li>
@@ -354,7 +355,7 @@ function NewGoal({ r }) {
     if (field && !busy) startPick(field);
   };
   const addWp = () => { try { set({ wps: [...d.wps, resolveVertex(d.wpInput)], wpInput: "", error: "" }); } catch (e) { set({ error: e.message }); } };
-  const controllers = (r.info && r.info.controllers) || [];
+  const ctl = controllerChoices(r);
 
   const submit = async () => {
     const num = (s, name) => { const n = Number(s); if (s === "" || !isFinite(n) || n < 0) throw new Error(`${name} must be zero or a positive number.`); return n; };
@@ -423,9 +424,14 @@ function NewGoal({ r }) {
             <input className="mono" id={`${id}-lh`} value={d.half} inputMode="numeric" disabled={off} onChange={(e) => set({ half: e.target.value })} /></div>
         </>}
         {d.type === "select" && <div className="field"><label htmlFor={`${id}-c`}>Controller</label>
-          {controllers.length
+          {ctl.suggested.length || ctl.others.length
             ? <select id={`${id}-c`} value={d.controller} disabled={off} onChange={(e) => set({ controller: e.target.value })}>
-                <option value="">Choose…</option>{controllers.map((c) => <option key={c}>{c}</option>)}</select>
+                <option value="">Choose…</option>
+                {ctl.suggested.map((c) => <option key={c}>{c}</option>)}
+                {ctl.others.length > 0 && (ctl.suggested.length
+                  ? <optgroup label="Other controllers">{ctl.others.map((c) => <option key={c}>{c}</option>)}</optgroup>
+                  : ctl.others.map((c) => <option key={c}>{c}</option>))}
+              </select>
             : <input className="mono" id={`${id}-c`} value={d.controller} placeholder="controller name" disabled={off} onChange={(e) => set({ controller: e.target.value })} />}
         </div>}
         {d.type === "publish" && <>

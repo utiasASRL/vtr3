@@ -27,7 +27,8 @@ export const S = {
   hosts: [],            // monitored hostnames, in display order
   primary: null,        // the host that served the page; its pose graph is the one shown
   robots: {},           // host -> robot record
-  fleet: {},            // config/fleet.yaml: host -> {name, color, adg_id}
+  fleet: {},            // config/fleet.yaml: host -> {name, color, adg_id, controllers}
+  fleetControllers: [], // config/fleet.yaml: controllers suggested for robots that don't list their own
   events: new Map(),    // "robot_id:hash" -> {robot_id, hash, t}
   evStyles: new Map(),
   drafts: {},           // host -> new-goal draft
@@ -58,6 +59,7 @@ function newRobot(host) {
     graph: null, robot: null, server: null, route: null, mapInfo: null,
     history: [],          // finished goals; server_state only lists queued ones
     cancelled: new Set(), // goals this console cancelled, so they read as cancelled, not done
+    succeeded: new Set(), // localize goals ended after the robot localized: they read as done
     clearing: false,
     merge: null,          // {stage: "setup", guess, half} | {stage: "active", window}
     socket: null,
@@ -79,6 +81,16 @@ export function adgId(r) {
   const c = S.fleet[r.host];
   return c && c.adg_id !== undefined ? { id: Number(c.adg_id), auto: false } : { id: S.hosts.indexOf(r.host), auto: true };
 }
+/**
+ * Controllers for the select-controller goal: the fleet config's suggestions for this robot
+ * (or for the fleet) first, then the rest of the navigator's whitelist.
+ */
+export function controllerChoices(r) {
+  const own = S.fleet[r.host]?.controllers;
+  const suggested = (Array.isArray(own) && own.length ? own : S.fleetControllers).map(String);
+  const available = (r.info && r.info.controllers) || [];
+  return { suggested, others: available.filter((c) => !suggested.includes(c)) };
+}
 export const robotByAdg = (id) => S.hosts.map((h) => S.robots[h]).find((r) => adgId(r).id === id);
 
 function onServer(r, s) {
@@ -90,7 +102,8 @@ function onServer(r, s) {
       const k = goalKey(g);
       if (now.has(k)) continue;
       const wasCurrent = k === prevCurrent && prev.server_state !== "EMPTY";
-      const cancelled = r.clearing || r.cancelled.has(k);
+      const ok = r.succeeded.delete(k);
+      const cancelled = !ok && (r.clearing || r.cancelled.has(k));
       if (cancelled && !wasCurrent) continue;            // a queued goal that was removed
       r.history.push({ ...g, status: cancelled ? "cancelled" : "done" });
     }
@@ -170,7 +183,7 @@ export function start() {
   const primary = hosts.find((h) => hostKey(h) === pageKey());
   if (primary) S.primary = primary;
   else { S.primary = window.location.hostname.toLowerCase(); hosts.unshift(S.primary); }
-  fetch("/fleet").then((res) => res.json()).then((d) => { S.fleet = d.robots || {}; changed(); }).catch(() => {});
+  fetch("/fleet").then((res) => res.json()).then((d) => { S.fleet = d.robots || {}; S.fleetControllers = d.controllers || []; changed(); }).catch(() => {});
   hosts.forEach(addRobot);
 }
 
@@ -186,11 +199,25 @@ export function send(r, name, data = {}) {
     });
   });
 }
+/**
+ * A localize goal runs until it is ended. Ending it once the robot has localized is how it
+ * succeeds, so it is recorded as done rather than cancelled.
+ */
+export function localizeSucceeded(r) {
+  const cur = currentGoal(r);
+  return !!(cur && cur.type === "localize" && r.robot && r.robot.valid && r.robot.localized);
+}
+function noteLocalized(r) {
+  if (localizeSucceeded(r)) r.succeeded.add(goalKey(currentGoal(r)));
+}
 export function cancelGoal(r, g) {
-  r.cancelled.add(goalKey(g));
+  const cur = currentGoal(r);
+  if (cur && goalKey(cur) === goalKey(g)) noteLocalized(r);
+  if (!r.succeeded.has(goalKey(g))) r.cancelled.add(goalKey(g));
   return send(r, "command/cancel_goal", { id: g.id });
 }
 export function clearRobot(r) {
+  noteLocalized(r);
   r.clearing = true;
   return send(r, "command/cancel_goal", { id: ZERO_ID });
 }

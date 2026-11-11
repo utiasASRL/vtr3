@@ -120,6 +120,10 @@ select, .field input, .field select { font-size: 12.5px; padding: 5px 7px; borde
 .x { border: 0; background: transparent; color: var(--muted); width: 18px; height: 18px; border-radius: 4px; cursor: pointer; font-size: 14px; line-height: 1; opacity: 0; padding: 0; }
 .goal:hover .x, .x:focus-visible { opacity: 1; }
 .x:hover { background: var(--panel-2); color: var(--bad); }
+/* finishing a localize goal that has localized: always shown, it's the next step */
+.x.ok { opacity: 1; color: var(--ok); border: 1px solid var(--ok); }
+.x.ok svg { width: 14px; height: 14px; display: block; margin: auto; }
+.x.ok:hover { background: var(--ok); color: var(--panel); }
 .prog { position: absolute; left: 6px; right: 6px; bottom: 1px; height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--line) 70%, transparent); overflow: hidden; }
 .prog i { display: block; height: 100%; background: var(--rc); }
 .goals .empty { font-size: 12px; color: var(--muted); padding: 5px 6px; }

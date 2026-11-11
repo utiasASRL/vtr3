@@ -325,9 +325,9 @@ class FakeNavigator(Node):
 
     done = False
     if g.type == GoalHandle.LOCALIZE:
-      if self.phase_t >= 1.5 and self.vertex in g.waypoints:
+      # as in VTR, a localize goal holds once localized, until it is cancelled
+      if self.phase_t >= 1.5 and self.vertex in g.waypoints and not self.localized:
         self.localized, self.estimate, self.heading = True, None, self._heading_at(self.vertex)
-        done = True
     elif g.type == GoalHandle.SELECT_CONTROLLER:
       done = self.phase_t >= 0.5
     elif g.type == GoalHandle.PUBLISH_DEPENDENCY:
