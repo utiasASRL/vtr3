@@ -89,7 +89,7 @@
       bicycle_mpc_bumper:
         type: bicycle_mpc_follower
         control_period: 100
-        min_distance: 1.2
+        min_distance: 1.5
         waypoint_selection: independent
         speed_scheduler:
           planar_curv_weight: 0.0
@@ -115,7 +115,7 @@
             q_lat: 10.0
             q_lon: 4.0
             q_th: 7.0
-            q_dist: 0.0
+            q_dist: 2.0
             r1: 0.0
             r2: 3.0
             racc1: 4.0
@@ -124,7 +124,7 @@
             q_lat: 10.0
             q_lon: 3.0
             q_th: 7.0
-            q_dist: 0.0
+            q_dist: 2.0
             r1: 0.1
             r2: 1.0
             racc1: 2.0
@@ -170,7 +170,7 @@
     bicycle_mpc_bumper:
       leader_namespace:
         /mr_green 
-      follow_distance: 2.5
+      follow_distance: 2.0
 
 
 /mr_green/vtr/navigator:
@@ -183,5 +183,5 @@
     bicycle_mpc_bumper:
       leader_namespace:
         /prof_plum
-      follow_distance: 2.5
+      follow_distance: 2.0
     
