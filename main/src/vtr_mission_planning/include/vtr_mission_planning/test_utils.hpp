@@ -109,11 +109,23 @@ struct TestStateMachine : public StateMachineInterface {
               const bool block = false) override {
     CLOG(WARNING, "mission.state_machine")
         << "Handling event: " << *event << ", block: " << block;
+    std::lock_guard<std::mutex> lock(events_mutex);
+    events.push_back(event);
+  }
+
+  /** \brief events handled so far, for tests to inspect */
+  std::vector<Event::Ptr> eventsSoFar() {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    return events;
   }
 
   StateMachineCallback::Ptr callback() const {
     return StateMachineInterface::callback();
   }
+
+ private:
+  std::mutex events_mutex;
+  std::vector<Event::Ptr> events;
 };
 
 struct TestGoalHandle {

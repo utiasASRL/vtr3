@@ -299,6 +299,21 @@ void MissionServer<GoalHandle>::cancelGoal(const GoalHandle& gh) {
   const auto goal_id = GoalInterface<GoalHandle>::id(gh);
   CLOG(DEBUG, "mission.server") << "Requested remove goal " << goal_id;
 
+  if (goal_id == GoalInterface<GoalHandle>::InvalidId()) {
+    // Cancel everything, as stop() does: drop the queue and the current goal so
+    // the server returns to Empty. Leaving the current goal set kept the server
+    // Processing a goal that no longer exists, and beginGoals() never ran again.
+    goal_queue_.clear();
+    goal_map_.clear();
+    const auto reset_sm = clearCurrentGoal();
+    cv_stop_or_goal_changed_.notify_all();
+    serverStateChanged();
+    lock.unlock();
+    if (reset_sm)
+      if (const auto state_machine = getStateMachine()) state_machine->handle(Event::Reset());
+    return;
+  }
+
   if (goal_id != current_goal_id_) {
     for (auto iter = goal_queue_.begin(); iter != goal_queue_.end(); ++iter) {
       if (*iter == goal_id) {
@@ -312,15 +327,10 @@ void MissionServer<GoalHandle>::cancelGoal(const GoalHandle& gh) {
   
   cv_stop_or_goal_changed_.notify_all();
   
+  const bool is_current = goal_id == current_goal_id_;
   lock.unlock();
   if (const auto state_machine = getStateMachine()){
-    if (goal_id == GoalInterface<GoalHandle>::InvalidId()) {
-      state_machine->handle(Event::Reset());
-      goal_queue_.clear();
-      goal_map_.clear();
-    } else if (goal_id == current_goal_id_) {
-      state_machine->handle(Event::EndGoal());
-    }
+    if (is_current) state_machine->handle(Event::EndGoal());
   }
   serverStateChanged();
     

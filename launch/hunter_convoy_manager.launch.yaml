@@ -7,21 +7,13 @@ environment:
 start_directory: ${VTRDATA}
 suppress_history: false
 
+# The console is served by every robot's robot_bridge (see online_ouster_hunter_convoy.launch.yaml);
+# open http://<any robot>:5200/?robots=<host>,<host> to monitor the convoy.
 windows:
-  - window_name: vtr_gui
-    layout: main-horizontal
-    shell_command_before:
-      - source ${VTRSRC}/main/install/setup.bash
-    panes:
-      - ros2 run vtr_gui multi_robot_socket_client --ros-args -r __ns:=/vtr -p robots:=$ROBOTS
-      - ros2 run vtr_gui multi_robot_socket_server --ros-args -r __ns:=/vtr -p robots:=$ROBOTS
-      - ros2 run vtr_gui multi_robot_web_server --ros-args -r __ns:=/vtr -p robots:=$ROBOTS
-
   - window_name: multi_agent_planning
     layout: main-horizontal
     shell_command_before:
       - source ${VTRSRC}/main/install/setup.bash
-      - ros2 run vtr_gui setup_server --ros-args -r __ns:=/vtr --robots $ROBOTS
       - sleep 2
     panes:
       - >

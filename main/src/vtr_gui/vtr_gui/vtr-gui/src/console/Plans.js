@@ -1,0 +1,611 @@
+/**
+ * Copyright 2025, Autonomous Space Robotics Lab (ASRL)
+ * Licensed under the Apache License, Version 2.0
+ *
+ * Plans panel: collapsed robot cards (default) or one lane per robot with its queue.
+ */
+import React, { useState } from "react";
+
+import {
+  S, touch, send, toast, cancelGoal, clearRobot, addRobot, removeRobot, displayName, robotColor, adgId, robotByAdg,
+  currentGoal, queuedGoals, awaitingBegin, vName, vFull, resolveVertex, vertexWindow, windowGuess, sharedGraph,
+} from "./store";
+import { depKey, distance, eventStyle, fmtTime, goalKey } from "./util";
+import { clampHalf, graphRoot } from "./PoseGraph";
+
+// ------------------------------------------------------------------ small pieces
+const SHAPES = {
+  circle: <circle cx="7" cy="7" r="5" />,
+  triangle: <path d="M7 1.6 L12.6 12 L1.4 12 Z" />,
+  square: <rect x="2" y="2" width="10" height="10" rx="1.2" />,
+  diamond: <path d="M7 0.9 L13.1 7 L7 13.1 L0.9 7 Z" />,
+  star: <path d="M7 1.2l1.75 3.7 4.05.5-3 2.8.8 4L7 10.25 3.4 12.2l.8-4-3-2.8 4.05-.5z" />,
+  hexagon: <path d="M4.1 1.8h5.8L12.8 7l-2.9 5.2H4.1L1.2 7z" />,
+};
+export function Badge({ dep }) {
+  const key = depKey(dep), st = eventStyle(S.evStyles, key), seen = S.events.has(key);
+  const src = robotByAdg(dep.robot_id);
+  const title = `Event ⟨${dep.robot_id}, ${dep.hash}⟩ from ${src ? displayName(src) : `robot ${dep.robot_id} (not monitored)`} · ${seen ? "published" : "not yet published"}`;
+  return (
+    <span className="ev" data-dep={key} title={title}
+      onMouseEnter={() => { S.ui.hoverDep = key; touch(); }} onMouseLeave={() => { S.ui.hoverDep = null; touch(); }}>
+      <svg viewBox="0 0 14 14" role="img" aria-label={title} style={{ color: st.color }} fill={seen ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">{SHAPES[st.shape]}</svg>
+    </span>
+  );
+}
+
+function ConnIcon({ r }) {
+  const state = r.conn === "connected" ? (r.online ? "up" : "nav") : r.conn;
+  const label = { up: "Connected", nav: "Connected, navigator not running", lost: "Connection lost", connecting: "Connecting" }[state];
+  const bar = (x, y, h, fill, stroke, dash) => <rect key={x} x={x} y={y} width="2.6" height={h} rx="0.6" fill={fill} stroke={stroke} strokeWidth={stroke === "none" ? 0 : 1} strokeDasharray={dash ? "1.4 1" : undefined} />;
+  const bars = (fill, stroke, dash) => [bar(2, 9, 3, fill, stroke, dash), bar(6, 6, 6, fill, stroke, dash), bar(10, 3, 9, fill, stroke, dash)];
+  return (
+    <span className="conn-ic" title={label}>
+      <svg viewBox="0 0 14 14" role="img" aria-label={label}>
+        {state === "up" && bars("var(--ok)", "none")}
+        {state === "nav" && bars("none", "var(--wait)")}
+        {state === "lost" && <>{bars("none", "var(--bad)")}<path d="M1.5 1.5 L12.5 12.5" stroke="var(--bad)" strokeWidth="1.6" strokeLinecap="round" /></>}
+        {state === "connecting" && bars("none", "var(--muted)", true)}
+      </svg>
+    </span>
+  );
+}
+
+const CHECK = <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 10.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+
+function rowText(g) {
+  switch (g.type) {
+    case "localize": {
+      const w = g.waypoints, guess = w.length ? windowGuess(w) : null;
+      const half = Math.floor(w.length / 2);
+      return ["Localize", guess !== null ? `${vName(guess)} ±${half}` : "", guess !== null ? `Move the robot to ${vFull(guess)}, then search ${w.length} vertices around it` : "Localize"];
+    }
+    case "select": return ["Controller", g.controller, `Select controller ${g.controller}`];
+    case "repeat": return ["Repeat", g.waypoints.map(vName).join("→"), `Repeat to ${g.waypoints.map(vFull).join(" → ")}`];
+    case "publish": return ["Publish", "", `Publish event ⟨${g.dependency.robot_id}, ${g.dependency.hash}⟩`];
+    case "wait": return ["Wait", "", `Wait for event ⟨${g.dependency.robot_id}, ${g.dependency.hash}⟩`];
+    case "pause": return ["Pause", "", "Pause until cancelled"];
+    case "teach": return ["Teach", "", "Teach a new run"];
+    default: return [g.type, "", g.type];
+  }
+}
+
+function pill(r) {
+  if (r.conn === "connecting") return ["Connecting", "idle"];
+  if (r.conn === "lost") return ["Link lost", "bad"];
+  if (!r.online) return ["Navigator off", "bad"];
+  const s = r.server;
+  if (!s) return ["Idle", "idle"];
+  if (s.server_state === "CRASHED") return ["Crashed", "bad"];
+  if (s.server_state === "PAUSED" || s.server_state === "PENDING_PAUSE") return ["Paused", "pause"];
+  if (s.server_state === "EMPTY") return s.goals.length ? [`Ready · ${s.goals.length} new`, "idle"] : ["Idle", "idle"];
+  const cur = currentGoal(r);
+  if (!cur) return ["Running", "ok"];
+  if (cur.type === "localize") return ["Localizing", "ok"];
+  if (cur.type === "teach") {
+    if (r.merge && r.merge.stage === "active") return r.robot && r.robot.target_localized ? ["Confirm merge", "wait"] : ["Merging", "pause"];
+    return ["Teaching", "ok"];
+  }
+  if (cur.type === "wait") return S.events.has(depKey(cur.dependency)) ? ["Running", "ok"] : ["Waiting", "wait"];
+  if (cur.type === "pause") return ["Holding", "pause"];
+  return ["Running", "ok"];
+}
+
+function where(r) {
+  const rs = r.robot;
+  if (!rs || !rs.valid) return "no position";
+  if (!rs.localized) return "not localized";
+  const route = r.route && r.route.ids;
+  return route && rs.index >= 0 && rs.index < route.length ? `@${vName(route[rs.index])}` : "localized";
+}
+
+function confirmArmed(id) { return S.ui.confirm && S.ui.confirm.id === id && S.ui.confirm.until > Date.now(); }
+function ClearButton({ id, label, onClear, disabled }) {
+  const armed = confirmArmed(id);
+  return (
+    <button className={"btn small " + (armed ? "confirm" : "danger")} disabled={disabled}
+      onClick={() => {
+        if (confirmArmed(id)) { S.ui.confirm = null; onClear(); }
+        else { S.ui.confirm = { id, until: Date.now() + 3000 }; setTimeout(touch, 3050); }
+        touch();
+      }}>{armed ? "Confirm" : label}</button>
+  );
+}
+
+// ------------------------------------------------------------------ merge
+function mergeInfo(r) {
+  const m = r.merge;
+  if (!m) return null;
+  if (m.stage === "setup") return "Merge: pick a guess on the pose graph";
+  const rs = r.robot, g = sharedGraph();
+  if (rs && rs.valid && rs.target_valid && rs.target_localized) {
+    const d = distance({ lat: rs.lat, lng: rs.lng }, { lat: rs.target_lat, lng: rs.target_lng });
+    return <>Proposed closure, {d.toFixed(1)} m away</>;
+  }
+  let near = null;
+  if (rs && rs.valid && g) for (const id of m.window) {
+    const v = g.byId.get(id);
+    if (!v) continue;
+    const d = distance({ lat: rs.lat, lng: rs.lng }, v);
+    if (!near || d < near.d) near = { id, d };
+  }
+  return <>No match yet{near ? <> · nearest <span className="mono">{vName(near.id)}</span> {near.d.toFixed(1)} m</> : null}</>;
+}
+
+function MergeControls({ r }) {
+  const cur = currentGoal(r);
+  if (!cur || cur.type !== "teach" || r.conn !== "connected" || !r.online) return null;
+  const m = r.merge;
+  const info = mergeInfo(r);
+  let buttons = null;
+  if (!m) {
+    buttons = <>
+      <button className="btn small" title="Look for a loop closure with the existing pose graph" onClick={() => {
+        S.hosts.forEach((h) => { const x = S.robots[h]; if (x.merge && x.merge.stage === "setup") x.merge = null; });
+        r.merge = { stage: "setup", guess: null, half: 5 };
+        S.ui.picking = { host: r.host, field: "merge", onPick: (id) => { if (r.merge && r.merge.stage === "setup") { r.merge.guess = id; touch(); } } };
+        touch();
+      }}>Merge…</button>
+      <button className="btn small" title="End this teach and keep the new run without a loop closure"
+        onClick={() => send(r, "command/cancel_goal", { id: cur.id })}>Finish</button>
+    </>;
+  } else if (m.stage === "active") {
+    const found = r.robot && r.robot.target_localized;
+    buttons = <>
+      <button className="btn small primary" disabled={!found} title="Add the closure edge and finish this teach"
+        onClick={async () => { if (await send(r, "command/confirm_merge")) { r.merge = null; touch(); } }}>Accept</button>
+      <button className="btn small" title="Drop this proposal and keep teaching"
+        onClick={async () => { if (await send(r, "command/continue_teach")) { r.merge = null; touch(); } }}>Reject</button>
+    </>;
+  }
+  return <>{info && <div className="merge-st">{info}</div>}{buttons && <div className="lane-actions">{buttons}</div>}</>;
+}
+
+export function MergeSetupBar() {
+  const r = S.hosts.map((h) => S.robots[h]).find((x) => x.merge && x.merge.stage === "setup");
+  if (!r) return null;
+  const m = r.merge;
+  const win = m.guess !== null ? vertexWindow(m.guess, m.half) : [];
+  const eff = win.length ? windowGuess(win) : null;
+  const cancel = () => { r.merge = null; S.ui.picking = null; touch(); };
+  return (
+    <span className="mergebar">
+      <b>Merge {displayName(r)}</b>
+      <span className="note">{eff !== null ? <>guess <span className="mono">{vName(eff)}</span>{eff !== m.guess ? " (window clipped at the run's end)" : ""}</> : "click the vertex it is probably near"}</span>
+      <span className="stepper">window ±
+        <button className="btn small" aria-label="Smaller window" onClick={() => { m.half = Math.max(1, m.half - 1); touch(); }}>−</button>
+        <span className="mono">{m.half}</span>
+        <button className="btn small" aria-label="Larger window" onClick={() => { m.half = Math.min(30, m.half + 1); touch(); }}>+</button>
+      </span>
+      <button className="btn small primary" disabled={eff === null} onClick={async () => {
+        if (await send(r, "command/start_merge", { window: win })) { r.merge = { stage: "active", window: win }; S.ui.picking = null; touch(); }
+      }}>Start merge</button>
+      <button className="btn small" onClick={cancel}>Cancel</button>
+    </span>
+  );
+}
+
+// ------------------------------------------------------------------ move graph (manual alignment)
+export function startMoveGraph() {
+  const g = sharedGraph();
+  if (!g || !g.vertices.length) return;
+  const root = graphRoot(g);
+  S.ui.picking = null; S.ui.naming = null;
+  S.ui.moveGraph = { root: { lat: root.lat, lng: root.lng }, dlat: 0, dlng: 0, theta: 0, scale: 1 };
+  touch();
+}
+
+export function MoveGraphBar() {
+  const mg = S.ui.moveGraph;
+  if (!mg) return null;
+  const cl = Math.cos((mg.root.lat * Math.PI) / 180);
+  const shift = Math.hypot(mg.dlat * 111320, mg.dlng * 111320 * cl);
+  const deg = (mg.theta * 180) / Math.PI;
+  const changed = shift > 0.005 || Math.abs(deg) > 0.01 || Math.abs(mg.scale - 1) > 1e-4;
+  const cancel = () => { S.ui.moveGraph = null; touch(); };
+  const apply = async () => {
+    const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online);
+    if (!live.length) { toast("No robot is connected to move the graph on."); return; }
+    // every robot keeps its own copy of the graph, so each one is moved the same way
+    const data = { lat: mg.dlat, lng: mg.dlng, theta: mg.theta, scale: mg.scale };
+    const ok = await Promise.all(live.map((r) => send(r, "command/move_graph", data)));
+    if (ok.every(Boolean)) cancel();
+  };
+  return (
+    <span className="mergebar">
+      <b>Move graph</b>
+      <span className="note">drag the centre to move it, the top handle to rotate, the side handle to scale</span>
+      <span className="mono">{shift.toFixed(2)} m · {deg >= 0 ? "+" : ""}{deg.toFixed(1)}° · ×{mg.scale.toFixed(3)}</span>
+      <button className="btn small primary" disabled={!changed} onClick={apply}>Apply</button>
+      <button className="btn small" disabled={!changed} onClick={() => { Object.assign(mg, { dlat: 0, dlng: 0, theta: 0, scale: 1 }); touch(); }}>Reset</button>
+      <button className="btn small" onClick={cancel}>Cancel</button>
+    </span>
+  );
+}
+
+// ------------------------------------------------------------------ waypoint names
+export function NameBar() {
+  const n = S.ui.naming;
+  if (!n) return null;
+  const done = () => { S.ui.naming = null; if (S.ui.picking && S.ui.picking.field === "name") S.ui.picking = null; touch(); };
+  const broadcast = async (data) => {
+    const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online);
+    if (!live.length) { n.error = "No robot is connected to save the name."; touch(); return; }
+    // every robot keeps its own copy of the pose graph, so each one gets the name
+    await Promise.all(live.map((r) => send(r, "command/update_waypoint", data)));
+    S.ui.naming = { vertex: null, value: "", error: "" }; touch();
+  };
+  const save = () => {
+    const name = n.value.trim(), g = sharedGraph();
+    if (!name) return broadcast({ vertex_id: n.vertex, remove: true });
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_\- ]{0,31}$/.test(name)) { n.error = "Use letters, digits, spaces, - or _, up to 32 characters."; touch(); return; }
+    if (/^\d+\s*-\s*\d+$/.test(name)) { n.error = "A name can't look like a vertex id."; touch(); return; }
+    const other = g && g.names.get(name.toLowerCase());
+    if (other !== undefined && other !== n.vertex) { n.error = `${name} already names another vertex.`; touch(); return; }
+    broadcast({ vertex_id: n.vertex, name });
+  };
+  const existing = n.vertex !== null && sharedGraph()?.byId.get(n.vertex)?.name;
+  return (
+    <span className="mergebar">
+      {n.vertex === null
+        ? <><b>Name waypoints</b><span className="note">click a vertex on the pose graph</span></>
+        : <><b>Name</b><span className="mono">{vFull(n.vertex)}</span>
+          <label className="sr" htmlFor="wpNameInput">Waypoint name</label>
+          <input id="wpNameInput" autoFocus value={n.value} placeholder="e.g. junction" autoComplete="off"
+            onChange={(e) => { n.value = e.target.value; n.error = ""; touch(); }}
+            onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") done(); }} />
+          <button className="btn small primary" onClick={save}>Save</button>
+          {existing && <button className="btn small danger" onClick={() => broadcast({ vertex_id: n.vertex, remove: true })}>Remove name</button>}
+        </>}
+      <button className="btn small" onClick={done}>Done</button>
+      {n.error && <span className="err">{n.error}</span>}
+    </span>
+  );
+}
+export function startNaming() {
+  S.ui.moveGraph = null;
+  S.ui.naming = { vertex: null, value: "", error: "" };
+  S.ui.picking = { host: null, field: "name", onPick: (id) => { S.ui.naming = { vertex: id, value: sharedGraph()?.byId.get(id)?.name || "", error: "" }; touch(); } };
+  touch();
+}
+
+// ------------------------------------------------------------------ goal rows
+function GoalRow({ r, g, status, staged }) {
+  const cur = status === "active";
+  const waiting = cur && g.type === "wait" && !S.events.has(depKey(g.dependency));
+  const cls = status === "done" ? "done" : status === "cancelled" ? "cancelled" : cur ? (waiting ? "waiting" : "active") : staged ? "pending staged" : "pending";
+  const [kind, detail, full] = rowText(g);
+  const timing = (g.pause_before ? `, wait ${g.pause_before} s first` : "") + (g.pause_after ? `, hold ${g.pause_after} s after` : "");
+  const phase = cur && r.server ? ` · ${waiting ? "waiting" : r.server.current_goal_state.toLowerCase()}` : "";
+  let prog = null;
+  if (cur && g.type === "repeat" && r.route && r.route.ids.length > 1 && r.robot && r.robot.index >= 0) {
+    prog = <div className="prog"><i style={{ width: `${Math.min(100, (100 * r.robot.index) / (r.route.ids.length - 1))}%` }} /></div>;
+  }
+  const hl = S.ui.hoverDep && g.dependency && (g.type === "wait" || g.type === "publish") && depKey(g.dependency) === S.ui.hoverDep;
+  const hlColor = hl ? eventStyle(S.evStyles, S.ui.hoverDep).color : undefined;
+  return (
+    <li className={`goal ${cls}${hl ? " hl" : ""}`} style={hl ? { "--hl": hlColor } : undefined} title={full + timing + phase}>
+      <span className="st">{status === "done" ? CHECK : null}</span>
+      <span className="gtxt"><b>{kind}</b>{detail ? <> <span className="mono">{detail}</span></> : null}</span>
+      <span className="end">
+        {(g.type === "wait" || g.type === "publish") && <Badge dep={g.dependency} />}
+        {staged && <span className="tag" title="Runs after the next Begin">NEW</span>}
+        {(cur || status === "pending") && r.conn === "connected" &&
+          <button className="x" aria-label={`${cur ? "Cancel" : "Remove"} ${kind}`} title={cur ? "Cancel the current goal" : "Remove from queue"}
+            onClick={() => cancelGoal(r, g)}>×</button>}
+      </span>
+      {prog}
+    </li>
+  );
+}
+
+function goalList(r) {
+  const cur = currentGoal(r), curKey = cur ? goalKey(cur) : null;
+  const staged = awaitingBegin(r) > 0;
+  return [
+    ...r.history.map((g) => ({ g, status: g.status, staged: false })),
+    ...queuedGoals(r).map((g) => ({ g, status: goalKey(g) === curKey ? "active" : "pending", staged })),
+  ];
+}
+
+// ------------------------------------------------------------------ new-goal form
+const TYPES = [["teach", "Teach new run"], ["repeat", "Repeat to waypoints"], ["localize", "Localize at vertex"],
+  ["select", "Select controller"], ["publish", "Publish ADG event"], ["wait", "Wait for ADG event"], ["pause", "Pause until cancelled"]];
+
+function draftOf(r) {
+  if (!S.drafts[r.host]) {
+    const other = S.hosts.map((h) => S.robots[h]).find((x) => x !== r);
+    S.drafts[r.host] = { type: "", wps: [], wpInput: "", vertex: "", half: "5", controller: "", hash: "",
+      depRobot: String(adgId(other || r).id), depHash: "0", before: "0", after: "0", error: "" };
+  }
+  return S.drafts[r.host];
+}
+function nextHash(r) {
+  const used = [...r.history, ...queuedGoals(r)].filter((g) => g.type === "publish").map((g) => g.dependency.hash);
+  let h = 0; while (used.includes(h)) h++; return String(h);
+}
+
+function NewGoal({ r }) {
+  const d = draftOf(r), id = `ng-${r.host}`;
+  const set = (patch) => { Object.assign(d, patch); touch(); };
+  const off = r.conn !== "connected" || !r.online;
+  const picking = S.ui.picking && S.ui.picking.host === r.host && (S.ui.picking.field === "waypoints" || S.ui.picking.field === "vertex");
+  const startPick = (field) => {
+    S.ui.picking = { host: r.host, field, onPick: (vid) => {
+      if (field === "waypoints") set({ wps: [...d.wps, vid], error: "" });
+      else { set({ vertex: vName(vid), error: "" }); S.ui.picking = null; touch(); }
+    } };
+    touch();
+  };
+  const pick = (field) => {
+    if (picking) { S.ui.picking = null; touch(); return; }
+    startPick(field);
+  };
+  // repeat and localize start out picking on the map, unless another map tool is in use
+  const pickByDefault = (type) => {
+    const field = type === "repeat" ? "waypoints" : type === "localize" ? "vertex" : null;
+    const busy = S.ui.moveGraph || S.ui.naming || (S.ui.picking && S.ui.picking.host !== r.host);
+    if (field && !busy) startPick(field);
+  };
+  const addWp = () => { try { set({ wps: [...d.wps, resolveVertex(d.wpInput)], wpInput: "", error: "" }); } catch (e) { set({ error: e.message }); } };
+  const controllers = (r.info && r.info.controllers) || [];
+
+  const submit = async () => {
+    const num = (s, name) => { const n = Number(s); if (s === "" || !isFinite(n) || n < 0) throw new Error(`${name} must be zero or a positive number.`); return n; };
+    const hash = (s) => { if (!/^\d+$/.test(String(s).trim())) throw new Error("Event hash must be a whole number."); return Number(String(s).trim()); };
+    let goal;
+    try {
+      if (d.type === "repeat") {
+        const wps = [...d.wps, ...(d.wpInput.trim() ? [resolveVertex(d.wpInput)] : [])];
+        if (!wps.length) throw new Error("Add at least one waypoint.");
+        goal = { type: "repeat", waypoints: wps, pause_before: num(d.before, "Wait before"), pause_after: num(d.after, "Hold after") };
+      } else if (d.type === "localize") {
+        const win = vertexWindow(resolveVertex(d.vertex), clampHalf(d.half));
+        if (win.length < 2) throw new Error("The search window needs at least two vertices.");
+        goal = { type: "localize", waypoints: win };
+      } else if (d.type === "select") {
+        if (!d.controller) throw new Error("Choose a controller.");
+        goal = { type: "select", controller: d.controller };
+      } else if (d.type === "publish") goal = { type: "publish", dependency: { robot_id: adgId(r).id, hash: hash(d.hash || nextHash(r)) } };
+      else if (d.type === "wait") goal = { type: "wait", dependency: { robot_id: Number(d.depRobot), hash: hash(d.depHash) } };
+      else goal = { type: d.type };
+    } catch (e) { set({ error: e.message }); return; }
+    if (await send(r, "command/add_goal", goal)) {
+      // back to a closed "Add a goal…" row
+      set({ type: "", wps: [], wpInput: "", vertex: "", hash: "", error: "" });
+      if (S.ui.picking && S.ui.picking.host === r.host) { S.ui.picking = null; touch(); }
+    }
+  };
+
+  const pickBtn = (field) => <button type="button" className={`btn small block ${picking ? "on" : ""}`} onClick={() => pick(field)}>{picking ? "Done picking" : "Pick on map"}</button>;
+  return (
+    <div className={`new-goal${d.type ? " open" : ""}${off ? " off" : ""}`}>
+      <div className="ng-row">
+        <span className="plus" aria-hidden="true">+</span>
+        <label className="sr" htmlFor={`${id}-t`}>New goal type</label>
+        <select id={`${id}-t`} value={d.type} disabled={off} onChange={(e) => {
+          if (S.ui.picking && S.ui.picking.host === r.host) S.ui.picking = null;
+          set({ type: e.target.value, error: "" });
+          pickByDefault(e.target.value);
+        }}>
+          <option value="">Add a goal…</option>
+          {TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>
+      </div>
+      {d.type && <div className="ng-fields">
+        {d.type === "repeat" && <div className="field">
+          <span className="flabel">Waypoints, in order</span>
+          <ol className="wps">
+            {d.wps.length ? d.wps.map((w, i) => (
+              <li className="wp" key={i} title={vFull(w)}><span className="n">{i + 1}</span><span className="mono">{vName(w)}</span>
+                <button type="button" aria-label={`Remove waypoint ${vName(w)}`} onClick={() => set({ wps: d.wps.filter((_, j) => j !== i) })}>×</button></li>
+            )) : <li className="none">No waypoints yet.</li>}
+          </ol>
+          <div className="inl">
+            <label className="sr" htmlFor={`${id}-wp`}>Add a waypoint vertex</label>
+            <input className="mono" id={`${id}-wp`} value={d.wpInput} placeholder="0-15 or name" list="wpNames" disabled={off}
+              onChange={(e) => set({ wpInput: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addWp(); } }} />
+            <button type="button" className="btn small" disabled={off} onClick={addWp}>Add</button>
+          </div>
+          {pickBtn("waypoints")}
+        </div>}
+        {d.type === "localize" && <>
+          <div className="field"><label htmlFor={`${id}-v`}>Move robot to</label>
+            <input className="mono" id={`${id}-v`} value={d.vertex} placeholder="0-0 or name" list="wpNames" disabled={off} onChange={(e) => set({ vertex: e.target.value })} />
+            {pickBtn("vertex")}</div>
+          <div className="field"><label htmlFor={`${id}-lh`}>Search window, ± vertices</label>
+            <input className="mono" id={`${id}-lh`} value={d.half} inputMode="numeric" disabled={off} onChange={(e) => set({ half: e.target.value })} /></div>
+        </>}
+        {d.type === "select" && <div className="field"><label htmlFor={`${id}-c`}>Controller</label>
+          {controllers.length
+            ? <select id={`${id}-c`} value={d.controller} disabled={off} onChange={(e) => set({ controller: e.target.value })}>
+                <option value="">Choose…</option>{controllers.map((c) => <option key={c}>{c}</option>)}</select>
+            : <input className="mono" id={`${id}-c`} value={d.controller} placeholder="controller name" disabled={off} onChange={(e) => set({ controller: e.target.value })} />}
+        </div>}
+        {d.type === "publish" && <>
+          <div className="field"><label htmlFor={`${id}-h`}>Event hash</label>
+            <input className="mono" id={`${id}-h`} value={d.hash || nextHash(r)} inputMode="numeric" disabled={off} onChange={(e) => set({ hash: e.target.value })} /></div>
+          <div className="hint">Publishes ⟨{adgId(r).id}, hash⟩ as robot #{adgId(r).id}.</div>
+        </>}
+        {d.type === "wait" && <>
+          <div className="field"><label htmlFor={`${id}-dr`}>From robot</label>
+            <select id={`${id}-dr`} value={d.depRobot} disabled={off} onChange={(e) => set({ depRobot: e.target.value })}>
+              {S.hosts.map((h) => S.robots[h]).map((x) => <option key={x.host} value={adgId(x).id}>{displayName(x)} (#{adgId(x).id})</option>)}
+            </select></div>
+          <div className="field"><label htmlFor={`${id}-dh`}>Event hash</label>
+            <input className="mono" id={`${id}-dh`} value={d.depHash} inputMode="numeric" disabled={off} onChange={(e) => set({ depHash: e.target.value })} /></div>
+        </>}
+        {d.type === "pause" && <div className="hint">Holds the queue until you cancel it with ×.</div>}
+        {d.type === "teach" && <div className="hint">Records a new run from here until you finish it.</div>}
+        {d.type === "repeat" && <div className="pair">
+          <div className="field"><label htmlFor={`${id}-b`}>Wait before (s)</label><input className="mono" id={`${id}-b`} value={d.before} inputMode="decimal" disabled={off} onChange={(e) => set({ before: e.target.value })} /></div>
+          <div className="field"><label htmlFor={`${id}-a`}>Hold after (s)</label><input className="mono" id={`${id}-a`} value={d.after} inputMode="decimal" disabled={off} onChange={(e) => set({ after: e.target.value })} /></div>
+        </div>}
+      </div>}
+      {d.type && <div className="ng-foot">
+        <button type="button" className="btn small primary" disabled={off} onClick={submit}>Add to queue</button>
+        <button type="button" className="btn small" onClick={() => { delete S.drafts[r.host]; if (picking) S.ui.picking = null; touch(); }}>Discard</button>
+        {d.error && <span className="err">{d.error}</span>}
+      </div>}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ robot head, lanes, cards
+function RobotTitle({ r, onRemove }) {
+  const a = adgId(r);
+  return (
+    <div className="lane-title">
+      <b title={r.host}>{displayName(r)}</b><ConnIcon r={r} />
+      <span className="adg mono" title={`ADG robot id${a.auto ? ", assigned automatically; set adg_id in the fleet config" : ""}`}>#{a.id}{a.auto ? "*" : ""}</span>
+      {onRemove && <button className="rm" aria-label={`Disconnect ${displayName(r)}`} title="Stop monitoring this robot. The robot keeps running its plan." onClick={onRemove}>×</button>}
+    </div>
+  );
+}
+
+function RobotActions({ r }) {
+  const live = r.conn === "connected" && r.online;
+  const n = awaitingBegin(r);
+  const s = r.server;
+  const running = s && (s.server_state === "PROCESSING" || s.server_state === "PENDING_PAUSE" || s.server_state === "PAUSED");
+  const paused = s && (s.server_state === "PAUSED" || s.server_state === "PENDING_PAUSE");
+  return (
+    <div className="lane-actions">
+      {live && n > 0 && <button className="btn small primary" onClick={() => send(r, "command/begin_goals")}>Begin{n > 1 ? ` ${n}` : ""}</button>}
+      {live && running && <button className="btn small" onClick={() => send(r, "command/pause", { pause: !paused })}>{paused ? "Resume" : "Pause"}</button>}
+      {live && s && s.goals.length > 0 && <ClearButton id={r.host} label="Clear" onClear={() => clearRobot(r)} />}
+      {r.history.length > 0 && <button className="btn small" title="Remove finished and cancelled goals from this list. The robot is not affected."
+        onClick={() => { r.history = []; touch(); }}>Reset</button>}
+      <button className="btn small" title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>Disconnect</button>
+    </div>
+  );
+}
+
+function Lane({ r }) {
+  const [label, cls] = pill(r);
+  const rows = goalList(r);
+  const cur = currentGoal(r);
+  return (
+    <div className={`lane ${r.conn}`} style={{ "--rc": robotColor(r) }}
+      onMouseEnter={() => { S.ui.hoverRobot = r.host; touch(); }} onMouseLeave={() => { S.ui.hoverRobot = null; touch(); }}>
+      <div className="lane-head">
+        <RobotTitle r={r} />
+        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="mono">{where(r)}</span></div>
+        {r.conn === "lost" && <div className="lost-note">Last known state, {Math.floor((Date.now() - r.lostAt) / 1000)} s old. Retrying.</div>}
+        <RobotActions r={r} />
+      </div>
+      <ol className="goals">
+        {rows.length ? rows.map(({ g, status, staged }, i) => (
+          <React.Fragment key={goalKey(g) + i}>
+            {cur && status === "active" && g.type === "teach" && <li className="merge-row"><MergeControls r={r} /></li>}
+            <GoalRow r={r} g={g} status={status} staged={staged} />
+          </React.Fragment>
+        )) : <li className="empty">{r.conn === "connecting" ? "Waiting for the robot's plan." : "No goals yet."}</li>}
+      </ol>
+      <NewGoal r={r} />
+    </div>
+  );
+}
+
+function Card({ r }) {
+  const [label, cls] = pill(r);
+  const cur = currentGoal(r);
+  const next = cur || queuedGoals(r)[0];
+  const queued = queuedGoals(r).length - (cur ? 1 : 0);
+  let now = null;
+  if (next) {
+    const [kind, detail, full] = rowText(next);
+    now = <><span className="lbl">{cur ? "now" : "next"}</span><span className="txt" title={full}><b>{kind}</b>{detail ? <> <span className="mono">{detail}</span></> : null}</span>
+      {(next.type === "wait" || next.type === "publish") && <Badge dep={next.dependency} />}</>;
+  }
+  return (
+    <div className="sum" style={{ "--rc": robotColor(r) }}
+      onMouseEnter={() => { S.ui.hoverRobot = r.host; touch(); }} onMouseLeave={() => { S.ui.hoverRobot = null; touch(); }}>
+      <RobotTitle r={r} onRemove={() => removeRobot(r.host)} />
+      <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="count">{queued} queued</span></div>
+      <div className="now"><span className="lbl">{where(r)}</span>{now}</div>
+      <MergeControls r={r} />
+    </div>
+  );
+}
+
+function AddRobot({ compact }) {
+  const [value, setValue] = useState("");
+  return (
+    <form className="add-card" onSubmit={(e) => { e.preventDefault(); addRobot(value); setValue(""); }}>
+      {!compact && <label className="hint" htmlFor="addHostLane">{S.hosts.length ? "Add robot" : "No robots monitored yet. Add one by hostname."}</label>}
+      {compact && <label className="sr" htmlFor="addHostSum">Hostname of a robot to monitor</label>}
+      <input id={compact ? "addHostSum" : "addHostLane"} value={value} onChange={(e) => setValue(e.target.value)}
+        placeholder={compact ? "+ add robot by hostname" : "hostname"} autoComplete="off" list="knownHosts" />
+      <button className="btn small" type="submit">Add</button>
+    </form>
+  );
+}
+
+function EventLegend() {
+  const keys = new Map();
+  for (const h of S.hosts) {
+    const r = S.robots[h];
+    for (const g of [...r.history, ...queuedGoals(r)]) if (g.type === "wait" || g.type === "publish") keys.set(depKey(g.dependency), g.dependency);
+  }
+  for (const [k, e] of S.events) keys.set(k, e);
+  const sorted = [...keys.entries()].sort(([, a], [, b]) => a.robot_id - b.robot_id || a.hash - b.hash);
+  sorted.forEach(([k]) => eventStyle(S.evStyles, k));
+  return (
+    <div className="events">
+      <span className="label">ADG events</span>
+      {sorted.length ? sorted.map(([k, dep]) => {
+        const e = S.events.get(k), src = robotByAdg(dep.robot_id);
+        return (
+          <span key={k} className={`evt${S.ui.hoverDep === k ? " hl" : ""}`} style={S.ui.hoverDep === k ? { "--hl": eventStyle(S.evStyles, k).color } : undefined}>
+            <Badge dep={dep} /><span className="mono">⟨{dep.robot_id},{dep.hash}⟩</span><span>{src ? displayName(src) : `#${dep.robot_id}`}</span>
+            <span className="t mono">{e ? fmtTime(e.t) : "pending"}</span>
+          </span>
+        );
+      }) : <span className="none">No events in any plan.</span>}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ panel
+export default function Plans() {
+  const robots = S.hosts.map((h) => S.robots[h]);
+  const live = robots.filter((r) => r.conn === "connected" && r.online);
+  const collapsed = S.ui.collapsed;
+  const running = live.filter((r) => r.server && r.server.server_state !== "EMPTY");
+  const allPaused = running.length && running.every((r) => r.server.server_state === "PAUSED" || r.server.server_state === "PENDING_PAUSE");
+  return (
+    <section className="panel plans" aria-label="Mission plans">
+      <div className="panel-head">
+        <button className="btn small toggle" aria-expanded={!collapsed} onClick={() => { S.ui.collapsed = !collapsed; touch(); }}>
+          {collapsed ? "Plan Robots ›" : "‹ Collapse"}</button>
+        {!collapsed && <h2>Plans</h2>}
+        <span className="right">
+          <button className="btn small primary" disabled={!live.some((r) => awaitingBegin(r))}
+            onClick={() => live.forEach((r) => awaitingBegin(r) && send(r, "command/begin_goals"))}>Begin all</button>
+          <button className="btn small" disabled={!running.length}
+            onClick={() => running.forEach((r) => send(r, "command/pause", { pause: !allPaused }))}>{allPaused ? "Resume all" : "Pause all"}</button>
+          <ClearButton id="*" label="Clear all" disabled={!live.some((r) => r.server && r.server.goals.length)}
+            onClear={() => live.forEach((r) => r.server && r.server.goals.length && clearRobot(r))} />
+          {!collapsed && <button className="btn small" disabled={!robots.some((r) => r.history.length)}
+            title="Remove finished and cancelled goals from every list. The robots are not affected."
+            onClick={() => { robots.forEach((r) => { r.history = []; }); touch(); }}>Reset all</button>}
+        </span>
+      </div>
+      {collapsed ? (
+        <div className="summary">
+          <div className="sum-cards">{robots.map((r) => <Card key={r.host} r={r} />)}</div>
+          <AddRobot compact />
+        </div>
+      ) : (<>
+        <div className="board-scroll">
+          <div className="lanes" style={{ minWidth: `calc(${robots.length} * 164px + 148px)` }}>
+            {robots.map((r) => <Lane key={r.host} r={r} />)}
+            <div className="add-lane"><AddRobot /></div>
+          </div>
+        </div>
+        <EventLegend />
+      </>)}
+    </section>
+  );
+}

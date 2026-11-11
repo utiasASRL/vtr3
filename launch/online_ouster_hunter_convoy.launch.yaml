@@ -13,10 +13,10 @@ windows:
     layout: main-horizontal
     shell_command_before:
       - source ${VTRSRC}/main/install/setup.bash
-      - ros2 run vtr_gui setup_client  --ros-args -r __ns:=/$ROBOT_NAME/vtr -p ip_address:=192.168.2.42
     panes:
       - >
         ros2 launch vtr_navigation vtr_hunters.launch.py
+        data_dir:=${GRAPH_DIR:?set GRAPH_DIR to the folder that holds the pose graph}
         base_params:=ouster_hunter_default.yaml
         start_new_graph:=false
         use_sim_time:=false
@@ -24,3 +24,11 @@ windows:
         command_topic:=/$ROBOT_NAME/cmd_vel
         model_dir:=${VTRROOT}/models
         override_params:=hunter_multi_agent_params.yaml
+
+  - window_name: vtr_gui
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      # this robot's half of the console; open http://<any robot>:5200/?robots=<host>,<host>
+      - ros2 run vtr_gui robot_bridge --ros-args -r __ns:=/$ROBOT_NAME/vtr -r action_dependency:=/action_dependency

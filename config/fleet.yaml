@@ -1,0 +1,46 @@
+# Robots the mission console knows about.
+#
+# Each key is how the console reaches that robot: exactly what goes in the
+# console's ?robots= list or its "add robot" box, lower case. A hostname or an
+# IP address both work (quote IPs, e.g. "192.168.2.42"). If you add a port,
+# such as "192.168.2.42:5200", the key must include it too.
+#
+# Each robot's robot_bridge serves this file at /fleet (path set by its
+# fleet_config parameter, default $VTRSRC/config/fleet.yaml). The console uses
+# it to show a display name, draw the robot's path colour, and label ADG events.
+# A robot that isn't listed still works: it shows the name it reports and gets
+# a spare colour, and its ADG id is its position in the console's robot list.
+#
+# adg_id must match the robot_id that robot publishes ADG events with (0-16).
+
+robots:
+  scarlet-jetson:
+    name: "Miss Scarlet"
+    color: "#C8102E"
+    adg_id: 0
+  green-jetson:
+    name: "Mr Green"
+    color: "#1E8C3A"
+    adg_id: 1
+  plum-jetson:
+    name: "Prof Plum"
+    color: "#8E4585"
+    adg_id: 2
+  mustard-jetson:
+    name: "Col. Mustard"
+    color: "#E1AD01"
+    adg_id: 3
+  peacock-jetson:
+    name: "Mrs Peacock"
+    color: "#2A6FDB"
+    adg_id: 4
+  # Mrs. White's #F2F2F2 is hard to see against the near-white graph edges;
+  # a light grey reads better.
+  # white-jetson:
+  #   name: Mrs White
+  #   color: "#C9CED6"
+  #   adg_id: 5
+  "192.168.131.100":
+    name: Warthog
+    color: "#E4A010"
+    adg_id: 6

@@ -34,7 +34,8 @@ def generate_launch_description():
         DeclareLaunchArgument('base_params', description='base parameter file (sensor, robot specific)'),
         DeclareLaunchArgument('override_params', default_value='', description='scenario specific parameter overrides'),
         Node(**commonNodeArgs,
-            remappings=[("command", LaunchConfiguration("command_topic"))],
+            # ADG events are shared by every robot on one global topic
+            remappings=[("command", LaunchConfiguration("command_topic")), ("action_dependency", "/action_dependency")],
             parameters=[
                 PathJoinSubstitution((config_dir, LaunchConfiguration("base_params"))),
               {
@@ -55,7 +56,8 @@ def generate_launch_description():
             condition=LaunchConfigurationNotEquals('data_dir', '')
         ),
         Node(**commonNodeArgs,
-            remappings=[("command", LaunchConfiguration("command_topic"))],
+            # ADG events are shared by every robot on one global topic
+            remappings=[("command", LaunchConfiguration("command_topic")), ("action_dependency", "/action_dependency")],
             parameters=[
                 PathJoinSubstitution((config_dir, LaunchConfiguration("base_params"))),
                 PathJoinSubstitution((temp_dir, "setup_params.yaml")),

@@ -72,6 +72,8 @@ setup(
             'multi_robot_socket_server = vtr_gui.multi_robot_socket_server:main',
             'multi_robot_socket_client = vtr_gui.multi_robot_socket_client:main',
             'setup_client = vtr_gui.setup_client:main',
+            'robot_bridge = vtr_gui.robot_bridge:main',
+            'fake_navigator = vtr_gui.fake_navigator:main',
         ],
     },
     cmdclass={
