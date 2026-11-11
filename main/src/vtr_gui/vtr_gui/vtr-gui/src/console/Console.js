@@ -7,9 +7,10 @@
 import React, { useEffect, useRef } from "react";
 
 import "./console.css";
-import { S, sharedGraph, start, touch, useStore, displayName } from "./store";
+import { S, sharedGraph, start, touch, useStore, displayName, graphName, offGraphRobots, primaryRobot } from "./store";
 import Plans, { MergeSetupBar, MoveGraphBar, NameBar, startMoveGraph, startNaming } from "./Plans";
 import PoseGraph from "./PoseGraph";
+import SetupDialog, { openSetup, setupOf } from "./Setup";
 
 let started = false;
 
@@ -63,7 +64,11 @@ export default function Console() {
   }, []);
 
   const graph = sharedGraph();
+  const primary = primaryRobot();
+  const off = offGraphRobots().filter((r) => r.info);   // robots still connecting aren't a mismatch yet
   const pick = S.ui.picking;
+  // robots whose navigator runs under the lifecycle manager can have their graph chosen here
+  const canChoose = S.hosts.some((h) => S.robots[h].conn === "connected" && setupOf(S.robots[h]).available);
   const merging = S.hosts.some((h) => S.robots[h].merge && S.robots[h].merge.stage === "setup");
   let right;
   if (merging || S.ui.naming || S.ui.moveGraph) right = null;
@@ -71,7 +76,8 @@ export default function Console() {
     <button className="btn small" onClick={() => { S.ui.picking = null; touch(); }}>Done</button></>;
   else right = <><span className="meta">hover a robot to isolate its route</span>
     <button className="btn small" disabled={!graph} onClick={startNaming}>Name waypoints</button>
-    <button className="btn small" disabled={!graph} title="Align the pose graph with the satellite map by hand" onClick={startMoveGraph}>Move graph</button></>;
+    <button className="btn small" disabled={!graph} title="Align the pose graph with the satellite map by hand" onClick={startMoveGraph}>Move graph</button>
+    <button className="btn small" disabled={!canChoose} title="Choose the pose graph each robot runs on" onClick={() => openSetup()}>Pose graphs…</button></>;
 
   return (
     <div className="app">
@@ -91,16 +97,29 @@ export default function Console() {
         <section className="panel" aria-label="Pose graph">
           <div className="panel-head">
             <h2>Pose Graph</h2>
-            {graph && graph.name && <span className="meta mono">{graph.name}</span>}
-            {!graph && <span className="meta">waiting for a robot to send its graph</span>}
+            {graph && primary && <span className="meta mono" title={graph.name}>{graphName(primary) || graph.name}</span>}
+            {!graph && <span className="meta">{primary ? `waiting for ${displayName(primary)} to send its graph` : "no robot"}</span>}
+            {off.length > 0 && <span className="graph-warn" role="alert"
+              title="The map shows the pose graph of the robot this page was opened on. Robots on another graph are shown greyed out and take no commands.">
+              ⚠ {off.map((r, i) => <React.Fragment key={r.host}>{i ? ", " : ""}<b>{displayName(r)}</b> {graphName(r) ? <>on <span className="mono">{graphName(r)}</span></> : "has no graph"}</React.Fragment>)}
+              {" "}· not controlled
+              {canChoose && <button className="btn small" onClick={() => openSetup()}>Fix…</button>}
+            </span>}
             <MergeSetupBar />
             <NameBar />
             <MoveGraphBar />
             <span className="right">{right}</span>
           </div>
-          <div className="map-wrap"><PoseGraph store={store} /></div>
+          <div className="map-wrap">
+            <PoseGraph store={store} />
+            {!graph && canChoose && <div className="map-empty">
+              <p>{primary ? `${displayName(primary)} has no pose graph loaded.` : "No robot has a pose graph loaded."}</p>
+              <button className="btn primary" onClick={() => openSetup()}>Choose a pose graph</button>
+            </div>}
+          </div>
         </section>
       </main>
+      <SetupDialog />
       {S.ui.toast && <div className="toast" role="status">{S.ui.toast.text}</div>}
     </div>
   );

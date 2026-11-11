@@ -31,6 +31,7 @@ Commands accepted (each replies with {ok, error?}):
   command/add_goal, command/cancel_goal, command/begin_goals, command/pause,
   command/localize, command/start_merge, command/confirm_merge,
   command/continue_teach, command/update_waypoint, command/move_graph
+  setup/graphs, setup/load {path, new}, setup/unload   (choose the pose graph)
 """
 
 import io
@@ -55,7 +56,10 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
-from rcl_interfaces.srv import GetParameters
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParameters
+from lifecycle_msgs.msg import Transition
+from lifecycle_msgs.srv import ChangeState, GetState
 from ament_index_python.packages import get_package_share_directory
 
 from vtr_navigation_msgs.msg import (ActionDependency, GraphRoute, GraphState, GraphUpdate, MissionCommand,
@@ -77,6 +81,7 @@ logger.addHandler(_hd)
 # must match ACTION_DEPENDENCY_HISTORY_DEPTH in ros_mission_server.hpp so late joiners see every event
 ACTION_DEPENDENCY_HISTORY_DEPTH = 1000
 SERVICE_TIMEOUT = 2.0
+LOAD_TIMEOUT = 180.0   # loading a large pose graph can take a while
 
 
 class BridgeNode(Node):
@@ -92,11 +97,16 @@ class BridgeNode(Node):
     default_fleet = osp.join(os.getenv("VTRSRC", ""), "config", "fleet.yaml")
     self.fleet_config = self.declare_parameter("fleet_config", default_fleet).value
     self.tile_cache = self.declare_parameter("tile_cache", osp.join(os.getenv("VTRTEMP", "/tmp"), "gui_tile_cache")).value
+    # pose graphs the console may load are folders under this one that contain a `graph` folder
+    self.graph_root = self.declare_parameter("graph_root", os.getenv("VTRTEMP", "")).value
 
     self.cache = {"graph": None, "robot": None, "server": None, "route": None, "map_info": None}
     self.events = {}          # (robot_id, hash) -> event, from the transient-local ADG topic
     self.controllers = []
     self.online = False
+    # navigator lifecycle (navigator_manager): available is False for a navigator started without it
+    self.setup = {"available": False, "state": "unknown", "status": "", "data_dir": ""}
+    self._setup_busy = threading.Lock()
 
     self.create_subscription(GraphState, "graph_state", self._on_graph_state, 10, callback_group=group)
     self.create_subscription(GraphUpdate, "graph_update", self._on_graph_update, 10, callback_group=group)
@@ -113,6 +123,10 @@ class BridgeNode(Node):
     self._route_cli = self.create_client(FollowingRouteSrv, "following_route_srv", callback_group=group)
     self._map_cli = self.create_client(MapInfoSrv, "map_info_srv", callback_group=group)
     self._param_cli = self.create_client(GetParameters, "navigator/get_parameters", callback_group=group)
+    self._lc_get = self.create_client(GetState, "navigator_manager/get_state", callback_group=group)
+    self._lc_change = self.create_client(ChangeState, "navigator_manager/change_state", callback_group=group)
+    self._mgr_get = self.create_client(GetParameters, "navigator_manager/get_parameters", callback_group=group)
+    self._mgr_set = self.create_client(SetParameters, "navigator_manager/set_parameters", callback_group=group)
 
     self._mission_pub = self.create_publisher(MissionCommand, "mission_command", 10)
     self._waypoint_pub = self.create_publisher(UpdateWaypoint, "update_waypoint", 10)
@@ -126,16 +140,16 @@ class BridgeNode(Node):
     parts = [p for p in ns.split("/") if p and p != "vtr"]
     name = parts[0] if parts else (os.getenv("ROBOT_NAME") or socket.gethostname())
     return {"name": name, "hostname": socket.gethostname(), "namespace": self.get_namespace(),
-            "online": self.online, "controllers": self.controllers}
+            "online": self.online, "controllers": self.controllers, "setup": dict(self.setup)}
 
   # ------------------------------------------------------------ services
-  def _call(self, client, request):
+  def _call(self, client, request, timeout=SERVICE_TIMEOUT):
     if not client.service_is_ready():
       return None
     done = threading.Event()
     future = client.call_async(request)
     future.add_done_callback(lambda _: done.set())
-    if not done.wait(SERVICE_TIMEOUT):
+    if not done.wait(timeout):
       future.cancel()
       return None
     return future.result()
@@ -170,14 +184,125 @@ class BridgeNode(Node):
     return data
 
   def _check_online(self):
+    setup_changed = self._poll_setup()
     online = self._server_cli.service_is_ready()
     if online != self.online:
       self.online = online
       logger.info("Navigator is %s", "up" if online else "down")
       if online:
         threading.Thread(target=self._refresh_and_push, daemon=True).start()
+        return
+      if self.setup["state"] == "unconfigured":
+        # the graph was unloaded on purpose: forget it so the console clears the map
+        with self._lock:
+          self.cache = {k: None for k in self.cache}
+        self._emit("snapshot", self.snapshot())
+        return
+      setup_changed = True
+    if setup_changed:
+      self._emit("robot/info", self.info())
+
+  # ------------------------------------------------------------ pose graph selection (lifecycle)
+  def _poll_setup(self):
+    """Read the navigator manager's state; True if it changed."""
+    before = dict(self.setup)
+    res = self._call(self._lc_get, GetState.Request())
+    if res is None:
+      self.setup = {"available": False, "state": "unknown", "status": "", "data_dir": ""}
+    else:
+      self.setup["available"] = True
+      self.setup["state"] = res.current_state.label
+      params = self._call(self._mgr_get, GetParameters.Request(names=["status", "loaded_data_dir"]))
+      if params is not None and len(params.values) == 2:
+        self.setup["status"] = params.values[0].string_value
+        self.setup["data_dir"] = self._rel(params.values[1].string_value) if params.values[1].string_value else ""
+    return self.setup != before
+
+  def _rel(self, path):
+    root = osp.realpath(self.graph_root) if self.graph_root else ""
+    real = osp.realpath(path)
+    return osp.relpath(real, root) if root and (real == root or real.startswith(root + os.sep)) else real
+
+  def list_graphs(self, max_depth=5):
+    """Folders under graph_root holding a pose graph (a `graph` folder), newest first."""
+    root = osp.realpath(self.graph_root) if self.graph_root else ""
+    if not root or not osp.isdir(root):
+      raise RuntimeError(f"graph root {self.graph_root or '(unset)'} is not a folder")
+    found = []
+    for dirpath, dirnames, _ in os.walk(root):
+      depth = 0 if dirpath == root else dirpath[len(root) + 1:].count(os.sep) + 1
+      if "graph" in dirnames:
+        g = osp.join(dirpath, "graph")
+        found.append({"path": osp.relpath(dirpath, root), "mtime": osp.getmtime(g)})
+      # a pose graph's own folders and hidden folders hold no further graphs
+      dirnames[:] = [d for d in dirnames if d != "graph" and not d.startswith(".")] if depth < max_depth else []
+    found.sort(key=lambda g: -g["mtime"])
+    return {"root": self.graph_root, "graphs": found}
+
+  def _transition(self, tid, timeout=SERVICE_TIMEOUT):
+    res = self._call(self._lc_change, ChangeState.Request(transition=Transition(id=tid)), timeout)
+    if res is None:
+      raise RuntimeError("the navigator manager did not answer")
+    return res.success
+
+  def _set_manager_params(self, **values):
+    params = []
+    for name, v in values.items():
+      if isinstance(v, bool):
+        params.append(Parameter(name=name, value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=v)))
       else:
-        self._emit("robot/info", self.info())
+        params.append(Parameter(name=name, value=ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=str(v))))
+    res = self._call(self._mgr_set, SetParameters.Request(parameters=params))
+    if res is None or not all(r.successful for r in res.results):
+      raise RuntimeError("could not set the navigator manager's parameters")
+
+  def _unload_locked(self):
+    state = self._call(self._lc_get, GetState.Request())
+    label = state.current_state.label if state else "unknown"
+    if label == "active":
+      self._transition(Transition.TRANSITION_DEACTIVATE)
+      label = "inactive"
+    if label == "inactive" and not self._transition(Transition.TRANSITION_CLEANUP, LOAD_TIMEOUT):
+      raise RuntimeError("the navigator did not unload its pose graph")
+
+  def load_graph(self, rel_path, new_graph=False):
+    """Unload whatever is loaded, then load (or start) the pose graph in graph_root/rel_path."""
+    if not self.setup["available"] and self._call(self._lc_get, GetState.Request()) is None:
+      raise RuntimeError("this navigator was started without the lifecycle manager; its graph is fixed at launch")
+    root = osp.realpath(self.graph_root)
+    path = osp.realpath(osp.join(root, rel_path))
+    if not (path == root or path.startswith(root + os.sep)):
+      raise ValueError("only folders inside the graph root can be loaded")
+    has_graph = osp.isdir(osp.join(path, "graph"))
+    if new_graph and has_graph:
+      raise ValueError(f"{rel_path} already holds a pose graph")
+    if not new_graph and not has_graph:
+      raise ValueError(f"{rel_path} holds no pose graph")
+    if not self._setup_busy.acquire(blocking=False):
+      raise RuntimeError("a pose graph is already being loaded or unloaded")
+    try:
+      self._unload_locked()
+      self._set_manager_params(data_dir=path, start_new_graph=bool(new_graph))
+      if not self._transition(Transition.TRANSITION_CONFIGURE, LOAD_TIMEOUT):
+        self._poll_setup()
+        raise RuntimeError(self.setup["status"] or "the navigator could not load the pose graph")
+      if not self._transition(Transition.TRANSITION_ACTIVATE):
+        raise RuntimeError("the pose graph loaded but the navigator could not be activated")
+    finally:
+      self._setup_busy.release()
+      self._poll_setup()
+      self._emit("robot/info", self.info())
+    logger.info("Loaded pose graph %s", path)
+
+  def unload_graph(self):
+    if not self._setup_busy.acquire(blocking=False):
+      raise RuntimeError("a pose graph is already being loaded or unloaded")
+    try:
+      self._unload_locked()
+    finally:
+      self._setup_busy.release()
+      self._poll_setup()
+      self._emit("robot/info", self.info())
 
   def _refresh_and_push(self):
     self.refresh()
@@ -341,6 +466,21 @@ def make_app(node_ref):
   command("command/continue_teach", lambda d: rj.simple_command(MissionCommand.CONTINUE_TEACH))
   command("command/update_waypoint", rj.update_waypoint_to_ros, send="waypoint")
   command("command/move_graph", rj.move_graph_to_ros, send="move_graph")
+
+  def setup_handler(name, fn):
+    def handler(data=None):
+      try:
+        result = fn(node_ref(), data or {})
+        return {"ok": True, **(result or {})}
+      except Exception as e:
+        logger.warning("%s failed: %s", name, e)
+        return {"ok": False, "error": str(e)}
+    sio.on_event(name, handler)
+
+  # choosing the pose graph; load and unload reply once the navigator has finished
+  setup_handler("setup/graphs", lambda n, d: n.list_graphs())
+  setup_handler("setup/load", lambda n, d: n.load_graph(str(d["path"]), bool(d.get("new", False))))
+  setup_handler("setup/unload", lambda n, d: n.unload_graph())
 
   return app, sio
 

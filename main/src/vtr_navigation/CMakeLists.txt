@@ -11,6 +11,8 @@ find_package(ament_cmake_python REQUIRED)
 find_package(PROJ REQUIRED)
 
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(tf2 REQUIRED)  # load frames
 find_package(tf2_ros REQUIRED)
@@ -67,13 +69,13 @@ ament_target_dependencies(${PROJECT_NAME}_task_queue_server
   vtr_common vtr_logging vtr_mission_planning vtr_navigation_msgs
 )
 
-file(GLOB_RECURSE SRC src/navigator.cpp)
+file(GLOB_RECURSE SRC src/navigator.cpp src/navigator_manager.cpp)
 add_library(${PROJECT_NAME}_navigator ${SRC})
 
 
 find_package(vtr_radar_lidar REQUIRED)
 ament_target_dependencies(${PROJECT_NAME}_navigator
-  rclcpp tf2 tf2_ros
+  rclcpp rclcpp_lifecycle lifecycle_msgs tf2 tf2_ros
   sensor_msgs  # for visualization only
   vtr_common vtr_logging vtr_pose_graph vtr_tactic vtr_mission_planning
   vtr_radar_lidar vtr_radar vtr_lidar vtr_vision
@@ -94,7 +96,7 @@ ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 
 if(DEFINED VTR_ENABLE_LIDAR)
   ament_export_dependencies(
-    rclcpp tf2 tf2_ros
+    rclcpp rclcpp_lifecycle lifecycle_msgs tf2 tf2_ros
     vtr_common vtr_logging vtr_pose_graph vtr_tactic vtr_mission_planning
     vtr_navigation_msgs
     vtr_lidar
@@ -102,7 +104,7 @@ if(DEFINED VTR_ENABLE_LIDAR)
   )
 elseif(DEFINED VTR_ENABLE_VISION)
   ament_export_dependencies(
-    rclcpp tf2 tf2_ros
+    rclcpp rclcpp_lifecycle lifecycle_msgs tf2 tf2_ros
     vtr_common vtr_logging vtr_pose_graph vtr_tactic vtr_mission_planning
     vtr_navigation_msgs
     vtr_vision
@@ -114,7 +116,7 @@ endif()
 # main
 add_executable(${PROJECT_NAME} src/main.cpp)
 ament_target_dependencies(${PROJECT_NAME}
-  rclcpp sensor_msgs
+  rclcpp rclcpp_lifecycle sensor_msgs
 )
 target_link_libraries(${PROJECT_NAME} ${PROJECT_NAME}_navigator)
 target_include_directories(${PROJECT_NAME}

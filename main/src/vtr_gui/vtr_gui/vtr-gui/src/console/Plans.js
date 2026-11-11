@@ -9,9 +9,11 @@ import React, { useState } from "react";
 import {
   S, touch, send, toast, cancelGoal, clearRobot, addRobot, removeRobot, displayName, robotColor, adgId, robotByAdg,
   currentGoal, queuedGoals, awaitingBegin, vName, vFull, resolveVertex, vertexWindow, windowGuess, sharedGraph,
+  graphName, onPrimaryGraph, primaryRobot,
 } from "./store";
 import { depKey, distance, eventStyle, fmtTime, goalKey } from "./util";
 import { clampHalf, graphRoot } from "./PoseGraph";
+import { graphLabel, loadedGraph, openSetup, setupOf } from "./Setup";
 
 // ------------------------------------------------------------------ small pieces
 const SHAPES = {
@@ -73,7 +75,11 @@ function rowText(g) {
 function pill(r) {
   if (r.conn === "connecting") return ["Connecting", "idle"];
   if (r.conn === "lost") return ["Link lost", "bad"];
-  if (!r.online) return ["Navigator off", "bad"];
+  if (!r.online) {
+    const st = setupOf(r);
+    if (st.available) return st.state === "unconfigured" ? ["No graph", "idle"] : ["Loading graph", "pause"];
+    return ["Navigator off", "bad"];
+  }
   const s = r.server;
   if (!s) return ["Idle", "idle"];
   if (s.server_state === "CRASHED") return ["Crashed", "bad"];
@@ -204,7 +210,7 @@ export function MoveGraphBar() {
   const changed = shift > 0.005 || Math.abs(deg) > 0.01 || Math.abs(mg.scale - 1) > 1e-4;
   const cancel = () => { S.ui.moveGraph = null; touch(); };
   const apply = async () => {
-    const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online);
+    const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online && onPrimaryGraph(r));
     if (!live.length) { toast("No robot is connected to move the graph on."); return; }
     // every robot keeps its own copy of the graph, so each one is moved the same way
     const data = { lat: mg.dlat, lng: mg.dlng, theta: mg.theta, scale: mg.scale };
@@ -229,7 +235,7 @@ export function NameBar() {
   if (!n) return null;
   const done = () => { S.ui.naming = null; if (S.ui.picking && S.ui.picking.field === "name") S.ui.picking = null; touch(); };
   const broadcast = async (data) => {
-    const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online);
+    const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online && onPrimaryGraph(r));
     if (!live.length) { n.error = "No robot is connected to save the name."; touch(); return; }
     // every robot keeps its own copy of the pose graph, so each one gets the name
     await Promise.all(live.map((r) => send(r, "command/update_waypoint", data)));
@@ -452,6 +458,17 @@ function NewGoal({ r }) {
 }
 
 // ------------------------------------------------------------------ robot head, lanes, cards
+/** The loaded pose graph; opens the graph chooser. Plain text when the graph is fixed at launch. */
+function GraphChip({ r }) {
+  const st = setupOf(r);
+  if (!st.available || r.conn !== "connected") return null;
+  const g = loadedGraph(r);
+  return (
+    <button className={"graph-chip mono" + (g ? "" : " none")} title={g ? `Pose graph ${graphLabel(g)} · change it` : "Choose a pose graph for this robot"}
+      onClick={(e) => { e.stopPropagation(); openSetup(r.host); }}>{g ? graphLabel(g) : "load a graph…"}</button>
+  );
+}
+
 function RobotTitle({ r, onRemove }) {
   const a = adgId(r);
   return (
@@ -476,12 +493,35 @@ function RobotActions({ r }) {
       {live && s && s.goals.length > 0 && <ClearButton id={r.host} label="Clear" onClear={() => clearRobot(r)} />}
       {r.history.length > 0 && <button className="btn small" title="Remove finished and cancelled goals from this list. The robot is not affected."
         onClick={() => { r.history = []; touch(); }}>Reset</button>}
-      <button className="btn small" title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>Disconnect</button>
+      {r.host !== S.primary && <button className="btn small" title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>Disconnect</button>}
+    </div>
+  );
+}
+
+/** A robot on another pose graph (or none): its status only, and no commands. */
+function OffGraph({ r, lane }) {
+  const [label, cls] = pill(r);
+  const name = graphName(r), p = primaryRobot();
+  const why = r.conn === "connecting" || !r.info ? "Checking its pose graph."
+    : !name ? "No pose graph loaded."
+    : <>On <span className="mono">{name}</span>{p && graphName(p) ? <>, not <span className="mono">{graphName(p)}</span></> : null}.</>;
+  return (
+    <div className={(lane ? `lane ${r.conn}` : "sum") + " off-graph"} style={{ "--rc": robotColor(r) }}
+      title="This robot is on a different pose graph from the one shown, so the console sends it no commands.">
+      <div className={lane ? "lane-head" : undefined}>
+        <RobotTitle r={r} onRemove={lane ? null : () => removeRobot(r.host)} />
+        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><GraphChip r={r} /></div>
+        <div className="off-note">{why} Not controlled here.</div>
+        {lane && <div className="lane-actions">
+          <button className="btn small" title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>Disconnect</button>
+        </div>}
+      </div>
     </div>
   );
 }
 
 function Lane({ r }) {
+  if (!onPrimaryGraph(r)) return <OffGraph r={r} lane />;
   const [label, cls] = pill(r);
   const rows = goalList(r);
   const cur = currentGoal(r);
@@ -490,7 +530,7 @@ function Lane({ r }) {
       onMouseEnter={() => { S.ui.hoverRobot = r.host; touch(); }} onMouseLeave={() => { S.ui.hoverRobot = null; touch(); }}>
       <div className="lane-head">
         <RobotTitle r={r} />
-        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="mono">{where(r)}</span></div>
+        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="mono">{where(r)}</span><GraphChip r={r} /></div>
         {r.conn === "lost" && <div className="lost-note">Last known state, {Math.floor((Date.now() - r.lostAt) / 1000)} s old. Retrying.</div>}
         <RobotActions r={r} />
       </div>
@@ -508,6 +548,7 @@ function Lane({ r }) {
 }
 
 function Card({ r }) {
+  if (!onPrimaryGraph(r)) return <OffGraph r={r} />;
   const [label, cls] = pill(r);
   const cur = currentGoal(r);
   const next = cur || queuedGoals(r)[0];
@@ -521,8 +562,8 @@ function Card({ r }) {
   return (
     <div className="sum" style={{ "--rc": robotColor(r) }}
       onMouseEnter={() => { S.ui.hoverRobot = r.host; touch(); }} onMouseLeave={() => { S.ui.hoverRobot = null; touch(); }}>
-      <RobotTitle r={r} onRemove={() => removeRobot(r.host)} />
-      <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="count">{queued} queued</span></div>
+      <RobotTitle r={r} onRemove={r.host === S.primary ? null : () => removeRobot(r.host)} />
+      <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="count">{queued} queued</span><GraphChip r={r} /></div>
       <div className="now"><span className="lbl">{where(r)}</span>{now}</div>
       <MergeControls r={r} />
     </div>
@@ -570,7 +611,7 @@ function EventLegend() {
 // ------------------------------------------------------------------ panel
 export default function Plans() {
   const robots = S.hosts.map((h) => S.robots[h]);
-  const live = robots.filter((r) => r.conn === "connected" && r.online);
+  const live = robots.filter((r) => r.conn === "connected" && r.online && onPrimaryGraph(r));
   const collapsed = S.ui.collapsed;
   const running = live.filter((r) => r.server && r.server.server_state !== "EMPTY");
   const allPaused = running.length && running.every((r) => r.server.server_state === "PAUSED" || r.server.server_state === "PENDING_PAUSE");

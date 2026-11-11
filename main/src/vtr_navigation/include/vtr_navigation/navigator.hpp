@@ -16,6 +16,8 @@
  * \file navigator.hpp
  * \author Yuchen Wu, Autonomous Space Robotics Lab (ASRL)
  */
+#include <atomic>
+
 #include "rclcpp/rclcpp.hpp"
 
 #include "vtr_navigation/graph_map_server.hpp"
@@ -57,6 +59,13 @@ class Navigator {
 
   Navigator(const rclcpp::Node::SharedPtr &node);
   ~Navigator();
+
+  /**
+   * \brief Accept or drop sensor data. The lifecycle manager turns input off
+   * while the navigator is inactive; it is on by default.
+   */
+  void setInputEnabled(const bool enabled) { input_enabled_ = enabled; }
+  bool inputEnabled() const { return input_enabled_; }
 
   void process();
 
@@ -147,6 +156,7 @@ typedef message_filters::sync_policies::ApproximateTime<
 
   /// Threading
   bool stop_ = false;
+  std::atomic<bool> input_enabled_{true};
   size_t thread_count_ = 0;
   /** \brief the event processing thread */
   std::thread process_thread_;

@@ -308,6 +308,7 @@ void Navigator::envInfoCallback(const tactic::EnvInfo::SharedPtr msg) {
 #ifdef VTR_ENABLE_LIDAR
 void Navigator::lidarCallback(
     const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+  if (!input_enabled_) return;  // inactive: drop sensor data
 
   // set the timestamp
   Timestamp timestamp = msg->header.stamp.sec * 1e9 + msg->header.stamp.nanosec;
@@ -355,6 +356,7 @@ void Navigator::lidarCallback(
 #ifdef VTR_ENABLE_RADAR
 void Navigator::radarCallback(
     const navtech_msgs::msg::RadarBScanMsg::SharedPtr msg) {
+  if (!input_enabled_) return;  // inactive: drop sensor data
 
   // set the timestamp
   Timestamp timestamp_radar = msg->b_scan_img.header.stamp.sec * 1e9 + msg->b_scan_img.header.stamp.nanosec;
@@ -406,6 +408,7 @@ void Navigator::radarCallback(
 
 void Navigator::gyroCallback(
   const sensor_msgs::msg::Imu::SharedPtr msg) {
+  if (!input_enabled_) return;  // inactive: drop sensor data
 
   // set the timestamp
   Timestamp timestamp_gyro = msg->header.stamp.sec * 1e9 + msg->header.stamp.nanosec;
@@ -422,6 +425,7 @@ void Navigator::gyroCallback(
 #ifdef VTR_ENABLE_VISION
 void Navigator::cameraCallback(
     const sensor_msgs::msg::Image::SharedPtr msg_r, const sensor_msgs::msg::Image::SharedPtr msg_l) {
+  if (!input_enabled_) return;  // inactive: drop sensor data
   LockGuard lock(mutex_);
   CLOG(DEBUG, "navigation") << "Received an image.";
 

@@ -16,7 +16,6 @@ windows:
     panes:
       - >
         ros2 launch vtr_navigation vtr.launch.py
-        data_dir:=${VTRTEMP}/lidar/warthog_new_ui
         base_params:=ouster_warthog_default.yaml
         start_new_graph:=false
         use_sim_time:=false

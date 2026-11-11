@@ -13,8 +13,15 @@ to its own navigator over ROS and serves, on port 5200:
 - `/fleet`, the fleet config (`$VTRSRC/config/fleet.yaml`),
 - a Socket.IO connection that pushes the robot's state and accepts its commands.
 
-The browser connects to each robot it monitors. No robot is a host, and the GUI
-needs no ROS traffic between robots. One robot is just the one-entry case.
+The browser connects to each robot it monitors, and the GUI needs no ROS traffic
+between robots. One robot is just the one-entry case.
+
+The robot whose address you open is the *primary* robot. The map shows its pose
+graph, and it can't be removed from the console. Graphs are matched by folder name,
+because each robot keeps its own copy under its own root. A robot on a graph with
+another name, or with no graph, appears greyed out with its status and its graph's
+name. The console sends it no commands, and the Pose Graph header warns about the
+mismatch.
 
 ```bash
 ros2 run vtr_gui robot_bridge --ros-args -r __ns:=/vtr                 # single robot
@@ -39,12 +46,29 @@ a spare colour.
 
 ### Pose graph selection
 
-The setup step that chose a pose graph at start-up is not part of the console
-yet. For now the launch files take the graph folder from `GRAPH_DIR`:
+The navigator runs under a lifecycle node, `<namespace>/navigator_manager`
+(`vtr_navigation/navigator_manager.hpp`):
 
-```bash
-GRAPH_DIR=$VTRTEMP/lidar/2026-11-10 tmuxp load launch/online_ouster_warthog.launch.yaml
-```
+| Transition | Effect |
+|---|---|
+| configure | loads the pose graph in its `data_dir` parameter (a new one if `start_new_graph`) |
+| activate / deactivate | turns sensor input on and off |
+| cleanup | unloads the graph, which saves it |
+
+The console's **Pose graphs…** dialog, also opened from the graph chip on each
+robot, lists the primary robot's graph folders under its bridge's `graph_root`
+(default `$VTRTEMP`). A folder counts as a pose graph if it contains a `graph`
+folder. The primary's current graph is selected to start with. On each other
+robot the dialog picks the folder with the same path, or failing that the same
+name. It warns about robots that have no such graph, and doesn't load on them. The
+dialog can also unload, or start a new graph in a new folder.
+
+The online launch files start the navigator with no graph, and you choose one in
+the console. The offline ones still load their `data_dir` at start-up.
+
+The same works from the command line, e.g.
+`ros2 param set /vtr/navigator_manager data_dir <folder>` then
+`ros2 lifecycle set /vtr/navigator_manager configure` and `activate`.
 
 ## What the console does
 
@@ -88,7 +112,8 @@ ros2 run vtr_gui robot_bridge   --ros-args -r __ns:=/prof_plum/vtr -r action_dep
 ```
 
 Run a second pair with another namespace, start vertex (for example `1-0`) and
-port (`5201`), then open `http://localhost:5200/?robots=localhost:5200,localhost:5201`.
+port (`5201`). To try a graph mismatch, give one pair a different
+`-p graph_name:=/any/path/other_graph/graph`. Then open `http://localhost:5200/?robots=localhost:5200,localhost:5201`.
 A host with a port in it is used as is, so both bridges can share one machine.
 
 The front end lives in `vtr_gui/vtr-gui/src/console`; `colcon build --packages-select vtr_gui` rebuilds it.

@@ -8,7 +8,7 @@ import React, { useEffect, useRef } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-import { S, adgId, currentGoal, resolveVertex, robotColor, sharedGraph, touch, vertexWindow, windowGuess, vName } from "./store";
+import { S, adgId, currentGoal, onPrimaryGraph, resolveVertex, robotColor, sharedGraph, touch, vertexWindow, windowGuess, vName } from "./store";
 import { distance, idText } from "./util";
 import MoveGraphTranslationSvg from "../images/move-graph-translation.svg";
 import MoveGraphRotationSvg from "../images/move-graph-rotation.svg";
@@ -190,6 +190,7 @@ export default function PoseGraph({ store }) {
 
     for (const h of S.hosts) {
       const r = S.robots[h];
+      if (!onPrimaryGraph(r)) continue;   // its positions and ids belong to another graph
       const color = robotColor(r);
       const dim = S.ui.hoverRobot && S.ui.hoverRobot !== h;
       const op = dim ? 0.3 : 1;

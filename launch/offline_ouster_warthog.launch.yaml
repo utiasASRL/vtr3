@@ -13,7 +13,7 @@ windows:
     panes:
       - >
         ros2 launch vtr_navigation vtr.launch.py
-        data_dir:=${GRAPH_DIR:?set GRAPH_DIR to the folder that holds the pose graph}
+        data_dir:=${GRAPH_DIR:-}
         base_params:=ouster_warthog_default.yaml
         start_new_graph:=false
         use_sim_time:=false

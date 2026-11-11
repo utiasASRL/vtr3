@@ -102,6 +102,8 @@ class FakeNavigator(Node):
     # the console reads the controller list from here, as from the real navigator
     self.declare_parameter("path_planning.planner_whitelist", ["bicycle_mpc", "bicycle_mpc_follower", "bicycle_mpc_bumper", "unicycle_mpc"])
     start = self.declare_parameter("start_vertex", "0-0").value
+    # name of the synthetic graph; give robots different names to try a graph mismatch
+    self.graph_name = self.declare_parameter("graph_name", "fake_demo_graph").value
     run, minor = (int(x) for x in start.split("-"))
 
     self.pos, self.adj, self.names = build_graph()
@@ -154,7 +156,7 @@ class FakeNavigator(Node):
     return m["lat"] + y / 111320.0, m["lng"] + x / (111320.0 * math.cos(math.radians(m["lat"])))
 
   def _graph_msg(self):
-    g = GraphState(name="fake_demo_graph", root_vid=0)
+    g = GraphState(name=self.graph_name, root_vid=0)
     runs = {}
     for v in sorted(self.pos):
       runs.setdefault(v >> 32, []).append(v)

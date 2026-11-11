@@ -25,13 +25,14 @@ function changed() {
 
 export const S = {
   hosts: [],            // monitored hostnames, in display order
+  primary: null,        // the host that served the page; its pose graph is the one shown
   robots: {},           // host -> robot record
   fleet: {},            // config/fleet.yaml: host -> {name, color, adg_id}
   events: new Map(),    // "robot_id:hash" -> {robot_id, hash, t}
   evStyles: new Map(),
   drafts: {},           // host -> new-goal draft
   // moveGraph: {root, dlat, dlng, theta, scale} while the graph is being aligned by hand
-  ui: { collapsed: true, picking: null, hoverRobot: null, hoverDep: null, naming: null, confirm: null, toast: null, moveGraph: null },
+  ui: { collapsed: true, picking: null, hoverRobot: null, hoverDep: null, naming: null, confirm: null, toast: null, moveGraph: null, setup: null },
   t0: Date.now(),
 };
 
@@ -48,6 +49,8 @@ export const touch = changed;
 // ------------------------------------------------------------------ robots
 const PORT = window.location.port || "5200";
 const bridgeUrl = (host) => `${window.location.protocol}//${host.includes(":") ? host : `${host}:${PORT}`}`;
+const hostKey = (host) => (host.includes(":") ? host : `${host}:${PORT}`).toLowerCase();
+const pageKey = () => `${window.location.hostname}:${PORT}`.toLowerCase();
 
 function newRobot(host) {
   return {
@@ -147,7 +150,7 @@ export function addRobot(hostText) {
 
 export function removeRobot(host) {
   const r = S.robots[host];
-  if (!r) return;
+  if (!r || host === S.primary) return;
   r.socket.close();
   delete S.robots[host];
   delete S.drafts[host];
@@ -162,7 +165,11 @@ export function start() {
   // ?view=plans opens with the full plans instead of the robot cards
   if (params.get("view") === "plans") S.ui.collapsed = false;
   const param = params.get("robots");
-  const hosts = param ? param.split(",").map((h) => h.trim()).filter(Boolean) : [window.location.hostname];
+  const hosts = param ? param.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean) : [];
+  // the robot that served the page is always monitored; its graph is the one shown
+  const primary = hosts.find((h) => hostKey(h) === pageKey());
+  if (primary) S.primary = primary;
+  else { S.primary = window.location.hostname.toLowerCase(); hosts.unshift(S.primary); }
   fetch("/fleet").then((res) => res.json()).then((d) => { S.fleet = d.robots || {}; changed(); }).catch(() => {});
   hosts.forEach(addRobot);
 }
@@ -171,6 +178,7 @@ export function start() {
 export function send(r, name, data = {}) {
   return new Promise((resolve) => {
     if (!r.socket || r.conn !== "connected") { toast(`${displayName(r)} is not connected.`); resolve(false); return; }
+    if (!onPrimaryGraph(r)) { toast(`${displayName(r)} is not on the shown pose graph, so it takes no commands.`); resolve(false); return; }
     r.socket.timeout(4000).emit(name, data, (err, res) => {
       if (err) { toast(`${displayName(r)} did not answer.`); resolve(false); return; }
       if (!res.ok) toast(`${displayName(r)}: ${res.error}`);
@@ -221,10 +229,39 @@ function updateGraph(graph, u) {
   graph.names = namesOf(graph.vertices);
 }
 
-/** All robots repeat on one pose graph; show the first one any robot has sent. */
+// ------------------------------------------------------------------ which pose graph
+export const primaryRobot = () => (S.primary ? S.robots[S.primary] : null);
+export const setupOf = (r) => (r.info && r.info.setup) || { available: false, state: "unknown", status: "", data_dir: "" };
+/** Folder of the loaded graph, relative to the robot's graph root, or null. */
+export function loadedGraph(r) {
+  const s = setupOf(r);
+  return s.available && s.data_dir && (s.state === "active" || s.state === "inactive") ? s.data_dir : null;
+}
+export const baseName = (path) => String(path).replace(/\/+$/, "").split("/").pop();
+/**
+ * The pose graph's name: its folder's name. Robots keep their own copy of a graph, usually
+ * under different roots, so graphs are matched by name. Null if none is loaded or known yet.
+ */
+export function graphName(r) {
+  const s = setupOf(r);
+  if (s.available) {
+    const d = loadedGraph(r);
+    return d ? (d === "." ? baseName(r.graph?.name?.replace(/\/graph\/?$/, "") || ".") : baseName(d)) : null;
+  }
+  return r.graph && r.graph.name ? baseName(r.graph.name.replace(/\/graph\/?$/, "")) : null;
+}
+/** The primary robot, or one whose graph has the primary's name. Only these take commands. */
+export function onPrimaryGraph(r) {
+  if (r.host === S.primary) return true;
+  const p = primaryRobot(), name = graphName(r);
+  return !!(p && name && name === graphName(p));
+}
+export const offGraphRobots = () => S.hosts.map((h) => S.robots[h]).filter((r) => !onPrimaryGraph(r));
+
+/** The pose graph shown: the primary robot's, the robot that served the page. */
 export function sharedGraph() {
-  for (const h of S.hosts) if (S.robots[h].graph) return S.robots[h].graph;
-  return null;
+  const p = primaryRobot();
+  return p ? p.graph : null;
 }
 export function vName(id) {
   const v = sharedGraph()?.byId.get(id);
