@@ -42,6 +42,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 import flask
 import flask_socketio
@@ -408,6 +409,20 @@ def make_app(node_ref):
   def info():
     return flask.jsonify(node_ref().info())
 
+  # Without internet, tiles missing from the cache come back blank instead of as errors.
+  # After a failed fetch the bridge stops asking for OFFLINE_RETRY_S, so a robot in the
+  # field doesn't wait on a timeout for every tile, then tries again.
+  OFFLINE_RETRY_S = 30.0
+  offline = {"until": 0.0}
+  blank = io.BytesIO()
+  Image.new("RGB", (256, 256), (128, 128, 128)).save(blank, "JPEG", quality=50)
+  blank = blank.getvalue()
+
+  def blank_tile():
+    res = flask.send_file(io.BytesIO(blank), mimetype="image/jpeg")
+    res.headers["Cache-Control"] = "no-store"   # so the real tile loads once the internet is back
+    return res
+
   @app.route("/tile/<s>/<x>/<y>/<z>")
   def tile(s, x, y, z):
     """Satellite background tiles, proxied and cached on disk (same source as the previous GUI)."""
@@ -415,15 +430,19 @@ def make_app(node_ref):
     fname = x + ".jpg"
     if osp.isfile(osp.join(fdir, fname)):
       return flask.send_from_directory(fdir, fname, max_age=60 * 60 * 24 * 30)
+    if time.monotonic() < offline["until"]:
+      return blank_tile()
     url = f"http://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}"
     try:
       res = requests.get(url, headers={"Accept": "image/webp,image/*,*/*;q=0.8",
-                                       "User-Agent": flask.request.user_agent.string}, timeout=5)
+                                       "User-Agent": flask.request.user_agent.string}, timeout=(2, 5))
     except RequestException as e:
-      logger.debug("Tile %s,%s,%s unavailable: %s", x, y, z, e)
-      flask.abort(504)
+      if time.monotonic() >= offline["until"]:
+        logger.warning("No satellite tiles (%s); serving blank tiles, retrying every %.0f s", e, OFFLINE_RETRY_S)
+      offline["until"] = time.monotonic() + OFFLINE_RETRY_S
+      return blank_tile()
     if not res.ok:
-      flask.abort(404)
+      return blank_tile()
     try:
       os.makedirs(fdir, exist_ok=True)
       Image.open(io.BytesIO(res.content)).save(osp.join(fdir, fname))
