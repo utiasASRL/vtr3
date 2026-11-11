@@ -170,7 +170,8 @@ void BicycleMPCPathTrackerFollower::loadMPCPath(CasadiMPC::Config::Ptr mpcConfig
   CLOG(DEBUG, "mpc.follower") << "Dist to leader: " << internal_dist.data << " at stamp " << curr_time;
   estimatedDistancePub_->publish(internal_dist);
 
-  mpcConfig->VF = abs(leader_vel_(0));
+  if (config_->waypoint_selection != "independent")
+    mpcConfig->VF = abs(leader_vel_(0));
 
   for (int i = 0; i < mpcConfig->N; i++){
     const auto T_w_lp = T_fw_lw_ * leaderPath_copy.at(curr_time + (1+i) * mpcConfig->DT * 1e9);

@@ -90,7 +90,7 @@
         type: bicycle_mpc_follower
         control_period: 100
         min_distance: 1.2
-        waypoint_selection: leader_vel
+        waypoint_selection: independent
         speed_scheduler:
           planar_curv_weight: 0.0
           profile_curv_weight: 1.0 

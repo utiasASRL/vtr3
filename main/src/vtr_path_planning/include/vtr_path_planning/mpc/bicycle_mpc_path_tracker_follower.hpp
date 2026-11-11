@@ -56,7 +56,7 @@ class BicycleMPCPathTrackerFollower : public BicycleMPCPathTracker {
     PTR_TYPEDEFS(Config);
     std::string leader_namespace = "leader";
     
-    // Options: leader_vel euclidean
+    // Options: leader_vel euclidean independent arclength
     std::string waypoint_selection = "leader_vel";
 
     double following_offset = 0.5; //m
