@@ -71,7 +71,8 @@ add_custom_target(generate_headers ALL
           "${CMAKE_CURRENT_SOURCE_DIR}/include/vtr_path_planning/mpc/generated/bicycle_follower_mpc_solver.hpp"
 )
 
-file(GLOB_RECURSE SRC src/mpc/*.cpp EXCLUDE src/mpc/generated/*)
+file(GLOB_RECURSE SRC src/mpc/*.cpp)
+list(FILTER SRC EXCLUDE REGEX "/src/mpc/generated/")
 add_library(${PROJECT_NAME}_mpc ${SRC})
 target_link_libraries(${PROJECT_NAME}_mpc ${PROJECT_NAME}_base)
 target_link_libraries(${PROJECT_NAME}_mpc casadi)

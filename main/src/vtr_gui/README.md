@@ -44,6 +44,23 @@ the hunter launch files do this).
 robot's ADG id. Robots missing from it still work, with the name they report and
 a spare colour.
 
+### Satellite tiles without internet
+
+The bridge caches every tile it fetches under `$VTRTEMP/gui_tile_cache/<z>/<y>/<x>.jpg`.
+Without internet it serves the cached tiles and blank ones for the rest. To cache a
+site before going out, run this somewhere with internet:
+
+```bash
+ros2 run vtr_gui cache_tiles <lat> <lon> --radius 800 --dry-run   # how many tiles, roughly how big
+ros2 run vtr_gui cache_tiles <lat> <lon> --radius 800
+```
+
+It covers a square of twice `--radius` metres for zooms `--min-zoom` to `--max-zoom`
+(12 to 20). Tiles already cached are skipped, so it's safe to run again or to stop it
+part-way. If you run it on a laptop, copy the cache folder to the robot afterwards
+(`rsync -a $VTRTEMP/gui_tile_cache/ robot:<its $VTRTEMP>/gui_tile_cache/`). A
+1.6 km square is about 4700 tiles, or roughly 115 MB.
+
 ### Pose graph selection
 
 The navigator runs under a lifecycle node, `<namespace>/navigator_manager`

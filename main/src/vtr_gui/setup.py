@@ -74,6 +74,7 @@ setup(
             'setup_client = vtr_gui.setup_client:main',
             'robot_bridge = vtr_gui.robot_bridge:main',
             'fake_navigator = vtr_gui.fake_navigator:main',
+            'cache_tiles = vtr_gui.cache_tiles:main',
         ],
     },
     cmdclass={
