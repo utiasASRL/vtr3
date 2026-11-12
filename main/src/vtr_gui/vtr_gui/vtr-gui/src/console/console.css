@@ -101,9 +101,9 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 
 .goals { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .goal { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 5px 6px; border-radius: 5px; border: 1px solid transparent; background: var(--panel); min-height: 18px; }
-.gtxt { font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gtxt b { font-weight: 500; }
-.gtxt .mono { font-size: 13px; color: var(--muted); }
+.gtxt { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gtxt b { font-weight: 600; }
+.gtxt .mono { font-size: 15px; color: var(--muted); }
 .goal .end { display: flex; gap: 3px; align-items: center; }
 .goal.active { background: color-mix(in srgb, var(--rc) 9%, var(--panel)); border-color: color-mix(in srgb, var(--rc) 45%, transparent); }
 .goal.waiting { background: color-mix(in srgb, var(--wait) 8%, var(--panel)); border-color: color-mix(in srgb, var(--wait) 45%, transparent); }

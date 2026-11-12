@@ -135,6 +135,7 @@ function connect(r) {
   sock.on("graph/update", (u) => { if (r.graph) { updateGraph(r.graph, u); changed(); } });
   sock.on("robot/state", (s) => { r.robot = s; changed(); });
   sock.on("route", (rt) => { r.route = rt; changed(); });
+  sock.on("map_info", (m) => { r.mapInfo = m; changed(); });
   sock.on("server/state", (s) => { onServer(r, s); changed(); });
   sock.on("adg/event", (e) => { addEvent(e); changed(); });
 }

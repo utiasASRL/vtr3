@@ -158,15 +158,26 @@ def update_waypoint_to_ros(data):
     return msg
 
 
-def move_graph_to_ros(data):
-    """{lat, lng, theta, scale}: a change to the graph's alignment on the map, applied by the
-    navigator on top of the current one. lat/lng move the root vertex (degrees), theta rotates
-    about it (radians, counter-clockwise) and scale multiplies."""
-    msg = MoveGraph()
-    msg.lat = float(data.get("lat", 0.0))
-    msg.lng = float(data.get("lng", 0.0))
-    msg.theta = float(data.get("theta", 0.0))
-    msg.scale = float(data.get("scale", 1.0))
-    if not msg.scale > 0:
+def move_graph_to_ros(target, current):
+    """Console sends the alignment it wants, {lat, lng, theta, scale}: where the root vertex
+    goes (degrees), the rotation about it (radians, counter-clockwise) and the scale. The
+    navigator's MoveGraph applies a change on top of its current alignment, so this sends the
+    difference from `current` (the navigator's map_info). Every robot then ends up aligned the
+    same way, even if their copies had drifted apart."""
+    try:
+        lat, lng = float(target["lat"]), float(target["lng"])
+        theta, scale = float(target["theta"]), float(target["scale"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("move_graph needs lat, lng, theta and scale")
+    if not scale > 0:
         raise ValueError("scale must be positive")
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise ValueError("lat/lng out of range")
+    if not current or not current.get("set"):
+        raise ValueError("the graph has no map alignment yet")
+    msg = MoveGraph()
+    msg.lat = lat - current["lat"]
+    msg.lng = lng - current["lng"]
+    msg.theta = theta - current["theta"]
+    msg.scale = scale / current["scale"]
     return msg

@@ -75,8 +75,7 @@ export default function Console() {
   else if (pick) right = <><span className="picking-note">Click vertices to {pick.field === "waypoints" ? "add waypoints" : "set the vertex"} for {displayName(S.robots[pick.host])}</span>
     <button className="btn small" onClick={() => { S.ui.picking = null; touch(); }}>Done</button></>;
   else right = <><button className="btn small" disabled={!graph} onClick={startNaming}>Name waypoints</button>
-    <button className="btn small" disabled={!graph} title="Align the pose graph with the satellite map by hand" onClick={startMoveGraph}>Move Graph</button>
-    <button className="btn small" disabled={!canChoose} title="Choose the pose graph each robot runs on" onClick={() => openSetup()}>Select Pose Graph</button></>;
+    <button className="btn small" disabled={!graph} title="Align the pose graph with the satellite map by hand" onClick={startMoveGraph}>Move Graph</button></>;
 
   return (
     <div className="app">
@@ -98,6 +97,7 @@ export default function Console() {
             <h2>Pose Graph Name:</h2>
             {graph && primary && <span className="meta mono" title={graph.name}>{graphName(primary) || graph.name}</span>}
             {!graph && <span className="meta">{primary ? `waiting for ${displayName(primary)} to send its graph` : "no robot"}</span>}
+            <button className="btn small" disabled={!canChoose} title="Choose the pose graph each robot runs on" onClick={() => openSetup()}>Select Pose Graph</button>
             {off.length > 0 && <span className="graph-warn" role="alert"
               title="The map shows the pose graph of the robot this page was opened on. Robots on another graph are shown greyed out and take no commands.">
               ⚠ {off.map((r, i) => <React.Fragment key={r.host}>{i ? ", " : ""}<b>{displayName(r)}</b> {graphName(r) ? <>on <span className="mono">{graphName(r)}</span></> : "has no graph"}</React.Fragment>)}

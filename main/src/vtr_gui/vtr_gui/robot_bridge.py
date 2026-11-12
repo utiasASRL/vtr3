@@ -26,11 +26,12 @@ The bridge starts without the navigator and reattaches when it comes up.
 Socket.IO events sent to the browser:
   robot/info       {name, hostname, namespace, online, controllers}
   snapshot         {info, graph, robot, server, route, map_info, events}  (on connect)
-  graph/state, graph/update, robot/state, server/state, route, adg/event
+  graph/state, graph/update, robot/state, server/state, route, map_info, adg/event
 Commands accepted (each replies with {ok, error?}):
   command/add_goal, command/cancel_goal, command/begin_goals, command/pause,
   command/localize, command/start_merge, command/confirm_merge,
-  command/continue_teach, command/update_waypoint, command/move_graph
+  command/continue_teach, command/update_waypoint,
+  command/move_graph {lat, lng, theta, scale}: the absolute alignment wanted
   setup/graphs, setup/load {path, new}, setup/unload   (choose the pose graph)
 """
 
@@ -368,10 +369,19 @@ class BridgeNode(Node):
       raise RuntimeError("the navigator is not running")
     self._waypoint_pub.publish(msg)
 
-  def move_graph(self, msg):
+  def move_graph(self, target):
+    """Align the graph at an absolute {lat, lng, theta, scale}; see ros_json.move_graph_to_ros."""
     if not self.online:
       raise RuntimeError("the navigator is not running")
-    self._move_graph_pub.publish(msg)
+    res = self._call(self._map_cli, MapInfoSrv.Request())   # fresh, not the cache: it may be stale
+    if res is None:
+      raise RuntimeError("the navigator did not report its map alignment")
+    current = rj.map_info_from_ros(res.map_info)
+    self._move_graph_pub.publish(rj.move_graph_to_ros(target, current))
+    info = {**current, "lat": float(target["lat"]), "lng": float(target["lng"]),
+            "theta": float(target["theta"]), "scale": float(target["scale"])}
+    self._set("map_info", info)
+    self._emit("map_info", info)
 
 
 # ---------------------------------------------------------------- web side
@@ -488,7 +498,7 @@ def make_app(node_ref):
   command("command/confirm_merge", lambda d: rj.simple_command(MissionCommand.CONFIRM_MERGE))
   command("command/continue_teach", lambda d: rj.simple_command(MissionCommand.CONTINUE_TEACH))
   command("command/update_waypoint", rj.update_waypoint_to_ros, send="waypoint")
-  command("command/move_graph", rj.move_graph_to_ros, send="move_graph")
+  command("command/move_graph", lambda d: d, send="move_graph")
 
   def setup_handler(name, fn):
     def handler(data=None):

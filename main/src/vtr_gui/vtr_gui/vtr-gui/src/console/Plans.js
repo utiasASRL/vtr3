@@ -59,11 +59,14 @@ function rowText(g) {
   switch (g.type) {
     case "localize": {
       const w = g.waypoints, guess = w.length ? windowGuess(w) : null;
-      const half = Math.floor(w.length / 2);
-      return ["Localize", guess !== null ? `${vName(guess)} ±${half}` : "", guess !== null ? `Move the robot to ${vFull(guess)}, then search ${w.length} vertices around it` : "Localize"];
+      return ["Localize", "", guess !== null ? `Move the robot to ${vFull(guess)}, then search ${w.length} vertices around it` : "Localize"];
     }
     case "select": return ["Controller", g.controller, `Select controller ${g.controller}`];
-    case "repeat": return ["Repeat", g.waypoints.map(vName).join("→"), `Repeat to ${g.waypoints.map(vFull).join(" → ")}`];
+    case "repeat": {
+      // only a named final waypoint is shown; the whole route is in the tooltip
+      const last = g.waypoints.length ? sharedGraph()?.byId.get(g.waypoints[g.waypoints.length - 1]) : null;
+      return ["Repeat", last && last.name ? last.name : "", `Repeat to ${g.waypoints.map(vFull).join(" → ")}`];
+    }
     case "publish": return ["Emit", "", "Emit an event that other robots can wait for"];
     case "wait": {
       const src = robotByAdg(g.dependency.robot_id);
@@ -204,6 +207,14 @@ export function startMoveGraph() {
   touch();
 }
 
+/** Two map alignments differ by more than about a centimetre, a hundredth of a degree or 1e-4 in scale. */
+function alignmentDiffers(a, b) {
+  if (!a || !b) return false;
+  const cl = Math.cos((a.lat * Math.PI) / 180);
+  return Math.hypot((a.lat - b.lat) * 111320, (a.lng - b.lng) * 111320 * cl) > 0.01
+    || Math.abs(a.theta - b.theta) > 1.7e-4 || Math.abs(a.scale - b.scale) > 1e-4;
+}
+
 export function MoveGraphBar() {
   const mg = S.ui.moveGraph;
   if (!mg) return null;
@@ -211,12 +222,17 @@ export function MoveGraphBar() {
   const shift = Math.hypot(mg.dlat * 111320, mg.dlng * 111320 * cl);
   const deg = (mg.theta * 180) / Math.PI;
   const changed = shift > 0.005 || Math.abs(deg) > 0.01 || Math.abs(mg.scale - 1) > 1e-4;
+  const base = primaryRobot()?.mapInfo;
+  const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online && onPrimaryGraph(r));
+  // robots whose copy of the graph sits differently on the map from the one shown
+  const drifted = base && base.set ? live.filter((r) => r.host !== S.primary && alignmentDiffers(r.mapInfo, base)) : [];
   const cancel = () => { S.ui.moveGraph = null; touch(); };
   const apply = async () => {
-    const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online && onPrimaryGraph(r));
     if (!live.length) { toast("No robot is connected to move the graph on."); return; }
-    // every robot keeps its own copy of the graph, so each one is moved the same way
-    const data = { lat: mg.dlat, lng: mg.dlng, theta: mg.theta, scale: mg.scale };
+    if (!base || !base.set) { toast(`${displayName(primaryRobot())} has not reported where its graph sits on the map.`); return; }
+    // every robot keeps its own copy of the graph; each is given the same absolute alignment,
+    // the shown graph's plus this move, so copies that had drifted apart line up again
+    const data = { lat: base.lat + mg.dlat, lng: base.lng + mg.dlng, theta: base.theta + mg.theta, scale: base.scale * mg.scale };
     const ok = await Promise.all(live.map((r) => send(r, "command/move_graph", data)));
     if (ok.every(Boolean)) cancel();
   };
@@ -225,7 +241,9 @@ export function MoveGraphBar() {
       <b>Move graph</b>
       <span className="note">drag the centre to move it, the top handle to rotate, the side handle to scale</span>
       <span className="mono">{shift.toFixed(2)} m · {deg >= 0 ? "+" : ""}{deg.toFixed(1)}° · ×{mg.scale.toFixed(3)}</span>
-      <button className="btn small primary" disabled={!changed} onClick={apply}>Apply</button>
+      {drifted.length > 0 && <span className="err" title="Apply gives every robot the alignment shown here">
+        {drifted.map(displayName).join(", ")} {drifted.length > 1 ? "are" : "is"} aligned differently; Apply lines {drifted.length > 1 ? "them" : "it"} up</span>}
+      <button className="btn small primary" disabled={!changed && !drifted.length} onClick={apply}>Apply</button>
       <button className="btn small" disabled={!changed} onClick={() => { Object.assign(mg, { dlat: 0, dlng: 0, theta: 0, scale: 1 }); touch(); }}>Reset</button>
       <button className="btn small" onClick={cancel}>Cancel</button>
     </span>
@@ -298,7 +316,6 @@ function GoalRow({ r, g, status, staged }) {
       <span className="gtxt"><b>{kind}</b>{detail ? <> <span className="mono">{detail}</span></> : null}</span>
       <span className="end">
         {(g.type === "wait" || g.type === "publish") && <Badge dep={g.dependency} />}
-        {staged && <span className="tag" title="Runs after the next Begin">NEW</span>}
         {(cur || status === "pending") && r.conn === "connected" && (cur && g.type === "localize" && localizeSucceeded(r)
           ? <button className="x ok" aria-label="Finish localize" title="Localized. Finish this goal" onClick={() => cancelGoal(r, g)}>{CHECK}</button>
           : <button className="x" aria-label={`${cur ? "Cancel" : "Remove"} ${kind}`} title={cur ? "Cancel the current goal" : "Remove from queue"}

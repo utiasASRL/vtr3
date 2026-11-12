@@ -105,8 +105,12 @@ The same works from the command line, e.g.
   teaching. **Finish** ends the teach without a closure.
 - **Name waypoints** on the pose graph header names a vertex on every connected
   robot's graph.
+- **Move Graph** aligns the pose graph with the satellite map by hand. Apply gives
+  every robot on the graph the same absolute position, rotation and scale (the shown
+  graph's plus the move), so copies that drifted apart line up again. It warns when a
+  robot's copy is aligned differently, and Apply works then even with no move.
 
-Not ported from the previous GUI yet: move graph, annotate route, force add
+Not ported from the previous GUI yet: annotate route, force add
 vertex, run colours and edge weights, and the task queue view.
 
 ## Developing without a robot
