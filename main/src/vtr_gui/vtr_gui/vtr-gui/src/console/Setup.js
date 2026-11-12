@@ -83,14 +83,21 @@ export default function SetupDialog() {
   };
 
   const run = async (list, name, data, label) => {
-    await Promise.all(list.map(async (r) => {
+    const oks = await Promise.all(list.map(async (r) => {
       ui.busy[r.host] = label; ui.results[r.host] = null; touch();
       const res = await call(r, name, typeof data === "function" ? data(r) : data, LOAD_MS);
       ui.busy[r.host] = null;
       ui.results[r.host] = res.ok ? { ok: true, text: label === "loading" ? "loaded" : label === "starting" ? "started" : "unloaded" } : { ok: false, text: res.error };
       if (!res.ok) toast(`${displayName(r)}: ${res.error}`);
       touch();
+      return res.ok;
     }));
+    // a graph that loaded everywhere needs nothing more here; failures stay open to read
+    if (label !== "unloading" && oks.length && oks.every(Boolean) && S.ui.setup === ui) {
+      toast(`Loaded ${list.length === 1 ? `on ${displayName(list[0])}` : `on ${list.length} robots`}.`);
+      close();
+      return;
+    }
     refresh();
   };
   const newName = ui.newName.trim();

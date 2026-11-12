@@ -40,6 +40,12 @@ void ROSMissionServer::start(
   action_dependency_pub_ = node->create_publisher<ActionDependencyMsg>("action_dependency", dependency_qos);
   action_dependency_sub_ = node->create_subscription<ActionDependencyMsg>("action_dependency", dependency_qos, std::bind(&ROSMissionServer::handleDependency, this, std::placeholders::_1), sub_opt);
   // clang-format on
+
+  // MissionServer::start announced the initial state before the publisher
+  // existed; announce it now, so listeners replace the Crashed state that a
+  // previous navigator in this namespace published when it stopped.
+  LockGuard lock(mutex_);
+  serverStateChanged();
 }
 
 void ROSMissionServer::serverStateSrvCallback(

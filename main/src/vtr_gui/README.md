@@ -75,12 +75,14 @@ The same works from the command line, e.g.
 - **Robot cards** (the default view) show each robot's state, where it is and
   its current or next goal, with Begin all, Pause all and Clear all for the fleet.
 - **Plan Robots** opens one lane per robot: the goal queue with finished goals
-  above it, and an *Add a goal* row for repeat, localize (a vertex plus a search
-  window), select controller, publish or wait for an ADG event, pause and teach.
-  New goals wait for Begin. Waypoints can be typed, picked on the map, or given
-  by waypoint name.
-- **ADG events** have a colour and shape each, shown on every Publish and Wait
-  that uses them and in the legend; a badge fills in once the event is published.
+  above it, and an *Add a goal* row for teach, repeat, localize (a vertex plus a
+  search window), select controller, emit event and wait for event. New goals
+  wait for Begin. Waypoints can be typed, picked on the map, or given by
+  waypoint name. A localize goal holds once localized; its ✓ ends it as a success.
+- **ADG events** have a colour and shape each. Emit event picks an unused hash
+  itself, and Wait for event chooses among the events in the plans by symbol.
+  The symbol shows on every Emit and Wait for that uses it and in the legend
+  (with the robot that emits it), and fills in once the event is published.
 - **Merge** during a teach: pick a guess and a window on the map. The proposal
   updates live as the robot drives, then Accept closes the loop or Reject keeps
   teaching. **Finish** ends the teach without a closure.

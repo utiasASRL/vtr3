@@ -294,6 +294,9 @@ class BridgeNode(Node):
       self._poll_setup()
       self._emit("robot/info", self.info())
     logger.info("Loaded pose graph %s", path)
+    # the navigator can come back before the 1 Hz online check notices it went away, so
+    # re-read its state rather than keep what the previous navigator last published
+    self._refresh_and_push()
 
   def unload_graph(self):
     if not self._setup_busy.acquire(blocking=False):
@@ -413,9 +416,10 @@ def make_app(node_ref):
   # After a failed fetch the bridge stops asking for OFFLINE_RETRY_S, so a robot in the
   # field doesn't wait on a timeout for every tile, then tries again.
   OFFLINE_RETRY_S = 30.0
+  BLANK_TILE_RGB = (226, 230, 234)   # colour of the blank tiles
   offline = {"until": 0.0}
   blank = io.BytesIO()
-  Image.new("RGB", (256, 256), (128, 128, 128)).save(blank, "JPEG", quality=50)
+  Image.new("RGB", (256, 256), BLANK_TILE_RGB).save(blank, "JPEG", quality=50)
   blank = blank.getvalue()
 
   def blank_tile():

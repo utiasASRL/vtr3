@@ -14,6 +14,19 @@ import MoveGraphTranslationSvg from "../images/move-graph-translation.svg";
 import MoveGraphRotationSvg from "../images/move-graph-rotation.svg";
 import MoveGraphScaleSvg from "../images/move-graph-scale.svg";
 
+// satellite tiles exist to zoom 20; past that they are scaled up, to look closely at the graph
+const MAX_ZOOM = 25;
+
+// waypoint names on the map can be hidden; the choice is remembered in this browser
+const NAMES_KEY = "vtr-console-show-names";
+let showNames = true;
+try { showNames = localStorage.getItem(NAMES_KEY) !== "0"; } catch (_) { /* no storage */ }
+function setShowNames(on) {
+  showNames = on;
+  try { localStorage.setItem(NAMES_KEY, on ? "1" : "0"); } catch (_) { /* no storage */ }
+  touch();
+}
+
 const ARROW = "M15,0 L-10,10 L-5,0 L-10,-10 Z";   // points along +x (east at theta = 0)
 
 /**
@@ -97,8 +110,8 @@ export default function PoseGraph({ store }) {
   const fitted = useRef(false);
 
   useEffect(() => {
-    const m = L.map(el.current, { zoomControl: true, maxZoom: 22, zoomSnap: 0.25, attributionControl: false }).setView([43.7822, -79.4661], 18);
-    L.tileLayer("/tile/{s}/{x}/{y}/{z}", { maxZoom: 22, maxNativeZoom: 20 }).addTo(m);
+    const m = L.map(el.current, { zoomControl: true, maxZoom: MAX_ZOOM, zoomSnap: 0.25, attributionControl: false }).setView([43.7822, -79.4661], 18);
+    L.tileLayer("/tile/{s}/{x}/{y}/{z}", { maxZoom: MAX_ZOOM, maxNativeZoom: 20 }).addTo(m);
     // robots and proposals draw above the waypoint labels (tooltip pane is 650)
     m.createPane("robots").style.zIndex = 660;
     m.createPane("handles").style.zIndex = 670;
@@ -122,7 +135,8 @@ export default function PoseGraph({ store }) {
     if (!map.current || !graph) return;
     const m = map.current;
     const names = graph.vertices.filter((v) => v.name).map((v) => v.id + v.name).join("|");
-    const key = [graph.vertices.length, names, m.getZoom(), mg ? [mg.dlat, mg.dlng, mg.theta, mg.scale].join(",") : ""].join("#");
+    const namesOn = showNames || !!S.ui.naming;   // naming needs to see the names
+    const key = [graph.vertices.length, names, namesOn, m.getZoom(), mg ? [mg.dlat, mg.dlng, mg.theta, mg.scale].join(",") : ""].join("#");
     if (drawnKey.current.key === key && drawnKey.current.graph === graph) return;
     drawnKey.current = { key, graph };
     const layer = graphLayer.current;
@@ -148,7 +162,7 @@ export default function PoseGraph({ store }) {
       }
       L.polyline(segs, { className: "pg-edge", weight: 3, interactive: false }).addTo(layer);
     }
-    for (const v of graph.vertices) {
+    for (const v of namesOn ? graph.vertices : []) {
       if (!v.name) continue;
       L.circleMarker(ll(v), { radius: 5, className: "pg-wp", interactive: false })
         .bindTooltip(v.name, { permanent: true, direction: "right", className: "pg-wp-label", offset: [6, 0] }).addTo(layer);
@@ -181,7 +195,11 @@ export default function PoseGraph({ store }) {
     if (!graph) return;
     const band = (ids, color) => {
       const pts = ids.map((i) => graph.byId.get(i)).filter(Boolean).map(ll);
-      if (pts.length) L.polyline(pts, { color, weight: 16, opacity: 0.22, interactive: false, lineCap: "round" }).addTo(layer);
+      // solid, with a dark casing, so it reads over the translucent red corridor
+      if (pts.length) {
+        L.polyline(pts, { color: "#000", weight: 12, opacity: 0.75, interactive: false, lineCap: "round", lineJoin: "round" }).addTo(layer);
+        L.polyline(pts, { color, weight: 8, opacity: 1, interactive: false, lineCap: "round", lineJoin: "round" }).addTo(layer);
+      }
     };
     const ring = (id, color) => {
       const v = graph.byId.get(id);
@@ -209,7 +227,7 @@ export default function PoseGraph({ store }) {
       if (d && d.type === "repeat") {
         d.wps.forEach((id, i) => {
           const v = graph.byId.get(id);
-          if (v) L.marker(ll(v), { interactive: false, icon: L.divIcon({ className: "pg-draft", html: `<span style="border-color:${color};color:${color}">${i + 1}</span>`, iconSize: [20, 20], iconAnchor: [10, 10] }) }).addTo(layer);
+          if (v) L.marker(ll(v), { pane: "robots", interactive: false, icon: pinIcon(color, i + 1) }).addTo(layer);
         });
       } else if (d && d.type === "localize") {
         let id = null;
@@ -252,6 +270,12 @@ export default function PoseGraph({ store }) {
   return (
     <div className={"pg-host" + (S.ui.picking ? " picking" : "")}>
       <div className="pg-map" ref={el} aria-label="Pose graph on the satellite map" role="img" />
+      {graph && graph.vertices.some((v) => v.name) &&
+        <button className={"map-toggle" + (showNames ? " on" : "")} aria-pressed={showNames}
+          title={S.ui.naming ? "Names are always shown while naming waypoints" : undefined}
+          onClick={() => setShowNames(!showNames)}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="8" r="3" /><rect x="9.5" y="6" width="5.5" height="4" rx="1" /></svg>
+          {showNames ? "Hide" : "Show"} Location Names</button>}
     </div>
   );
 }
@@ -312,6 +336,16 @@ function nearestOf(ids, pos, graph) {
     if (!best || d < best.d) best = { v, d };
   }
   return best;
+}
+
+/** The previous GUI's teardrop waypoint pin, in the robot's colour, numbered in its head. */
+const PIN_W = 52, PIN_H = 52;
+function pinIcon(color, n) {
+  const html = `<svg viewBox="0 0 24 24" width="${PIN_W}" height="${PIN_H}" aria-hidden="true">
+    <path d="M12 2C8.14 2 5 5.14 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.86-3.14-7-7-7z" fill="${color}" stroke="#000" stroke-width="0.9" stroke-linejoin="round"/>
+    <text x="12" y="9" text-anchor="middle" dominant-baseline="central" font-size="${n > 9 ? 7 : 8.5}" font-weight="700" fill="#fff" stroke="#000" stroke-width="0.6" paint-order="stroke">${n}</text></svg>`;
+  // the tip of the drop (12, 22 in the 24-unit box) sits on the vertex
+  return L.divIcon({ className: "pg-pin", html, iconSize: [PIN_W, PIN_H], iconAnchor: [PIN_W / 2, (PIN_H * 22) / 24] });
 }
 
 /** Map click while picking: choose the vertex nearest the click, within 24 px. */

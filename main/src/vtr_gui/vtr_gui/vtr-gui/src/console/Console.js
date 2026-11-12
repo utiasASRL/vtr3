@@ -15,7 +15,7 @@ import SetupDialog, { openSetup, setupOf } from "./Setup";
 let started = false;
 
 // ------------------------------------------------------------------ plans panel width
-// Sized to the robots by default (one lane each plus the add-robot column); dragging the
+// Sized to the robots by default (one lane each); dragging the
 // divider sets a width that the browser remembers until a double-click resets it.
 const WIDTH_KEY = "vtr-console-plans-width";
 let customWidth = null;
@@ -24,7 +24,7 @@ try { const w = Number(localStorage.getItem(WIDTH_KEY)); if (w > 0) customWidth 
 function plansWidth(main) {
   const avail = main ? main.clientWidth : window.innerWidth;
   const max = Math.max(320, avail - 360);            // always leave room for the map
-  const auto = Math.max(1, S.hosts.length) * 230 + 170;
+  const auto = Math.max(440, S.hosts.length * 230 + 30);   // at least room for the header buttons
   return Math.round(Math.min(max, Math.max(300, customWidth || auto)));
 }
 function setPlansWidth(w, main) {
@@ -74,10 +74,9 @@ export default function Console() {
   if (merging || S.ui.naming || S.ui.moveGraph) right = null;
   else if (pick) right = <><span className="picking-note">Click vertices to {pick.field === "waypoints" ? "add waypoints" : "set the vertex"} for {displayName(S.robots[pick.host])}</span>
     <button className="btn small" onClick={() => { S.ui.picking = null; touch(); }}>Done</button></>;
-  else right = <><span className="meta">hover a robot to isolate its route</span>
-    <button className="btn small" disabled={!graph} onClick={startNaming}>Name waypoints</button>
-    <button className="btn small" disabled={!graph} title="Align the pose graph with the satellite map by hand" onClick={startMoveGraph}>Move graph</button>
-    <button className="btn small" disabled={!canChoose} title="Choose the pose graph each robot runs on" onClick={() => openSetup()}>Pose graphs…</button></>;
+  else right = <><button className="btn small" disabled={!graph} onClick={startNaming}>Name waypoints</button>
+    <button className="btn small" disabled={!graph} title="Align the pose graph with the satellite map by hand" onClick={startMoveGraph}>Move Graph</button>
+    <button className="btn small" disabled={!canChoose} title="Choose the pose graph each robot runs on" onClick={() => openSetup()}>Select Pose Graph</button></>;
 
   return (
     <div className="app">
@@ -96,7 +95,7 @@ export default function Console() {
           }} />}
         <section className="panel" aria-label="Pose graph">
           <div className="panel-head">
-            <h2>Pose Graph</h2>
+            <h2>Pose Graph Name:</h2>
             {graph && primary && <span className="meta mono" title={graph.name}>{graphName(primary) || graph.name}</span>}
             {!graph && <span className="meta">{primary ? `waiting for ${displayName(primary)} to send its graph` : "no robot"}</span>}
             {off.length > 0 && <span className="graph-warn" role="alert"

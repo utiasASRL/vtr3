@@ -64,8 +64,11 @@ function rowText(g) {
     }
     case "select": return ["Controller", g.controller, `Select controller ${g.controller}`];
     case "repeat": return ["Repeat", g.waypoints.map(vName).join("→"), `Repeat to ${g.waypoints.map(vFull).join(" → ")}`];
-    case "publish": return ["Publish", "", `Publish event ⟨${g.dependency.robot_id}, ${g.dependency.hash}⟩`];
-    case "wait": return ["Wait", "", `Wait for event ⟨${g.dependency.robot_id}, ${g.dependency.hash}⟩`];
+    case "publish": return ["Emit", "", "Emit an event that other robots can wait for"];
+    case "wait": {
+      const src = robotByAdg(g.dependency.robot_id);
+      return ["Wait for", "", `Wait for an event from ${src ? displayName(src) : `robot #${g.dependency.robot_id}`}`];
+    }
     case "pause": return ["Pause", "", "Pause until cancelled"];
     case "teach": return ["Teach", "", "Teach a new run"];
     default: return [g.type, "", g.type];
@@ -316,20 +319,23 @@ function goalList(r) {
 }
 
 // ------------------------------------------------------------------ new-goal form
-const TYPES = [["teach", "Teach new run"], ["repeat", "Repeat to waypoints"], ["localize", "Localize at vertex"],
-  ["select", "Select controller"], ["publish", "Publish ADG event"], ["wait", "Wait for ADG event"], ["pause", "Pause until cancelled"]];
+// goals a plan can add; pause goals (from scripts) still display but aren't offered
+const TYPES = [["teach", "TEACH"], ["repeat", "REPEAT"], ["localize", "LOCALIZE"],
+  ["select", "SELECT CONTROLLER"], ["publish", "EMIT EVENT"], ["wait", "WAIT FOR EVENT"]];
 
 function draftOf(r) {
   if (!S.drafts[r.host]) {
-    const other = S.hosts.map((h) => S.robots[h]).find((x) => x !== r);
-    S.drafts[r.host] = { type: "", wps: [], wpInput: "", vertex: "", half: "5", controller: "", hash: "",
-      depRobot: String(adgId(other || r).id), depHash: "0", before: "0", after: "0", error: "" };
+    S.drafts[r.host] = { type: "", wps: [], wpInput: "", vertex: "", half: "5", controller: "",
+      depKey: "", before: "0", after: "0", error: "" };
   }
   return S.drafts[r.host];
 }
 function nextHash(r) {
-  const used = [...r.history, ...queuedGoals(r)].filter((g) => g.type === "publish").map((g) => g.dependency.hash);
-  let h = 0; while (used.includes(h)) h++; return String(h);
+  // unused by this robot's plan and by any event it has already published (they're replayed)
+  const me = adgId(r).id;
+  const used = new Set([...r.history, ...queuedGoals(r)].filter((g) => g.type === "publish").map((g) => g.dependency.hash));
+  for (const e of S.events.values()) if (e.robot_id === me) used.add(e.hash);
+  let h = 0; while (used.has(h)) h++; return h;
 }
 
 function NewGoal({ r }) {
@@ -359,7 +365,6 @@ function NewGoal({ r }) {
 
   const submit = async () => {
     const num = (s, name) => { const n = Number(s); if (s === "" || !isFinite(n) || n < 0) throw new Error(`${name} must be zero or a positive number.`); return n; };
-    const hash = (s) => { if (!/^\d+$/.test(String(s).trim())) throw new Error("Event hash must be a whole number."); return Number(String(s).trim()); };
     let goal;
     try {
       if (d.type === "repeat") {
@@ -373,13 +378,17 @@ function NewGoal({ r }) {
       } else if (d.type === "select") {
         if (!d.controller) throw new Error("Choose a controller.");
         goal = { type: "select", controller: d.controller };
-      } else if (d.type === "publish") goal = { type: "publish", dependency: { robot_id: adgId(r).id, hash: hash(d.hash || nextHash(r)) } };
-      else if (d.type === "wait") goal = { type: "wait", dependency: { robot_id: Number(d.depRobot), hash: hash(d.depHash) } };
+      } else if (d.type === "publish") goal = { type: "publish", dependency: { robot_id: adgId(r).id, hash: nextHash(r) } };
+      else if (d.type === "wait") {
+        const dep = knownEvents().find(([k]) => k === d.depKey);
+        if (!dep) throw new Error("Choose the event to wait for.");
+        goal = { type: "wait", dependency: { robot_id: dep[1].robot_id, hash: dep[1].hash } };
+      }
       else goal = { type: d.type };
     } catch (e) { set({ error: e.message }); return; }
     if (await send(r, "command/add_goal", goal)) {
       // back to a closed "Add a goal…" row
-      set({ type: "", wps: [], wpInput: "", vertex: "", hash: "", error: "" });
+      set({ type: "", wps: [], wpInput: "", vertex: "", depKey: "", error: "" });
       if (S.ui.picking && S.ui.picking.host === r.host) { S.ui.picking = null; touch(); }
     }
   };
@@ -390,7 +399,7 @@ function NewGoal({ r }) {
       <div className="ng-row">
         <span className="plus" aria-hidden="true">+</span>
         <label className="sr" htmlFor={`${id}-t`}>New goal type</label>
-        <select id={`${id}-t`} value={d.type} disabled={off} onChange={(e) => {
+        <select className="ng-type" id={`${id}-t`} value={d.type} disabled={off} onChange={(e) => {
           if (S.ui.picking && S.ui.picking.host === r.host) S.ui.picking = null;
           set({ type: e.target.value, error: "" });
           pickByDefault(e.target.value);
@@ -435,19 +444,24 @@ function NewGoal({ r }) {
             : <input className="mono" id={`${id}-c`} value={d.controller} placeholder="controller name" disabled={off} onChange={(e) => set({ controller: e.target.value })} />}
         </div>}
         {d.type === "publish" && <>
-          <div className="field"><label htmlFor={`${id}-h`}>Event hash</label>
-            <input className="mono" id={`${id}-h`} value={d.hash || nextHash(r)} inputMode="numeric" disabled={off} onChange={(e) => set({ hash: e.target.value })} /></div>
-          <div className="hint">Publishes ⟨{adgId(r).id}, hash⟩ as robot #{adgId(r).id}.</div>
+          <div className="field"><span className="lbl">Emits</span>
+            <span className="ev-new"><Badge dep={{ robot_id: adgId(r).id, hash: nextHash(r) }} /> a new event from {displayName(r)}</span></div>
+          <div className="hint">Other robots can then wait for it.</div>
         </>}
         {d.type === "wait" && <>
-          <div className="field"><label htmlFor={`${id}-dr`}>From robot</label>
-            <select id={`${id}-dr`} value={d.depRobot} disabled={off} onChange={(e) => set({ depRobot: e.target.value })}>
-              {S.hosts.map((h) => S.robots[h]).map((x) => <option key={x.host} value={adgId(x).id}>{displayName(x)} (#{adgId(x).id})</option>)}
-            </select></div>
-          <div className="field"><label htmlFor={`${id}-dh`}>Event hash</label>
-            <input className="mono" id={`${id}-dh`} value={d.depHash} inputMode="numeric" disabled={off} onChange={(e) => set({ depHash: e.target.value })} /></div>
+          <div className="field"><span className="lbl" id={`${id}-ev`}>Event</span>
+            {knownEvents().length
+              ? <div className="ev-pick" role="radiogroup" aria-labelledby={`${id}-ev`}>
+                  {knownEvents().map(([k, dep]) => {
+                    const src = robotByAdg(dep.robot_id);
+                    return <button type="button" key={k} role="radio" aria-checked={d.depKey === k} disabled={off}
+                      className={"ev-opt" + (d.depKey === k ? " sel" : "")} onClick={() => set({ depKey: k, error: "" })}>
+                      <Badge dep={dep} /><span>{src ? displayName(src) : `#${dep.robot_id}`}</span></button>;
+                  })}
+                </div>
+              : <div className="hint">No events yet. Add an EMIT EVENT goal to another robot's plan first.</div>}
+          </div>
         </>}
-        {d.type === "pause" && <div className="hint">Holds the queue until you cancel it with ×.</div>}
         {d.type === "teach" && <div className="hint">Records a new run from here until you finish it.</div>}
         {d.type === "repeat" && <div className="pair">
           <div className="field"><label htmlFor={`${id}-b`}>Wait before (s)</label><input className="mono" id={`${id}-b`} value={d.before} inputMode="decimal" disabled={off} onChange={(e) => set({ before: e.target.value })} /></div>
@@ -497,8 +511,6 @@ function RobotActions({ r }) {
       {live && n > 0 && <button className="btn small primary" onClick={() => send(r, "command/begin_goals")}>Begin{n > 1 ? ` ${n}` : ""}</button>}
       {live && running && <button className="btn small" onClick={() => send(r, "command/pause", { pause: !paused })}>{paused ? "Resume" : "Pause"}</button>}
       {live && s && s.goals.length > 0 && <ClearButton id={r.host} label="Clear" onClear={() => clearRobot(r)} />}
-      {r.history.length > 0 && <button className="btn small" title="Remove finished and cancelled goals from this list. The robot is not affected."
-        onClick={() => { r.history = []; touch(); }}>Reset</button>}
       {r.host !== S.primary && <button className="btn small" title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>Disconnect</button>}
     </div>
   );
@@ -576,20 +588,21 @@ function Card({ r }) {
   );
 }
 
-function AddRobot({ compact }) {
+/** Add a robot to monitor; only on the collapsed robot cards. */
+function AddRobot() {
   const [value, setValue] = useState("");
   return (
     <form className="add-card" onSubmit={(e) => { e.preventDefault(); addRobot(value); setValue(""); }}>
-      {!compact && <label className="hint" htmlFor="addHostLane">{S.hosts.length ? "Add robot" : "No robots monitored yet. Add one by hostname."}</label>}
-      {compact && <label className="sr" htmlFor="addHostSum">Hostname of a robot to monitor</label>}
-      <input id={compact ? "addHostSum" : "addHostLane"} value={value} onChange={(e) => setValue(e.target.value)}
-        placeholder={compact ? "+ add robot by hostname" : "hostname"} autoComplete="off" list="knownHosts" />
+      <label className="sr" htmlFor="addHostSum">Hostname of a robot to monitor</label>
+      <input id="addHostSum" value={value} onChange={(e) => setValue(e.target.value)}
+        placeholder="+ add robot by hostname" autoComplete="off" list="knownHosts" />
       <button className="btn small" type="submit">Add</button>
     </form>
   );
 }
 
-function EventLegend() {
+/** Every event in any plan or already published, as [key, dependency], by robot then hash. */
+function knownEvents() {
   const keys = new Map();
   for (const h of S.hosts) {
     const r = S.robots[h];
@@ -598,6 +611,11 @@ function EventLegend() {
   for (const [k, e] of S.events) keys.set(k, e);
   const sorted = [...keys.entries()].sort(([, a], [, b]) => a.robot_id - b.robot_id || a.hash - b.hash);
   sorted.forEach(([k]) => eventStyle(S.evStyles, k));
+  return sorted;
+}
+
+function EventLegend() {
+  const sorted = knownEvents();
   return (
     <div className="events">
       <span className="label">ADG events</span>
@@ -605,8 +623,7 @@ function EventLegend() {
         const e = S.events.get(k), src = robotByAdg(dep.robot_id);
         return (
           <span key={k} className={`evt${S.ui.hoverDep === k ? " hl" : ""}`} style={S.ui.hoverDep === k ? { "--hl": eventStyle(S.evStyles, k).color } : undefined}>
-            <Badge dep={dep} /><span className="mono">⟨{dep.robot_id},{dep.hash}⟩</span><span>{src ? displayName(src) : `#${dep.robot_id}`}</span>
-            <span className="t mono">{e ? fmtTime(e.t) : "pending"}</span>
+            <Badge dep={dep} /><span title={e ? `published at ${fmtTime(e.t)}` : "not yet published"}>{src ? displayName(src) : `#${dep.robot_id}`}</span>
           </span>
         );
       }) : <span className="none">No events in any plan.</span>}
@@ -623,10 +640,12 @@ export default function Plans() {
   const allPaused = running.length && running.every((r) => r.server.server_state === "PAUSED" || r.server.server_state === "PENDING_PAUSE");
   return (
     <section className="panel plans" aria-label="Mission plans">
+      {collapsed && <button className="open-plans" aria-expanded="false" onClick={() => { S.ui.collapsed = false; touch(); }}>
+        <span className="t">Plan Robots <span aria-hidden="true">›</span></span>
+        <span className="d">Open the planner to queue teach, repeat, localize and event goals for each robot</span>
+      </button>}
       <div className="panel-head">
-        <button className="btn small toggle" aria-expanded={!collapsed} onClick={() => { S.ui.collapsed = !collapsed; touch(); }}>
-          {collapsed ? "Plan Robots ›" : "‹ Collapse"}</button>
-        {!collapsed && <h2>Plans</h2>}
+        {!collapsed && <button className="btn small toggle" aria-expanded="true" onClick={() => { S.ui.collapsed = true; touch(); }}>‹ Return to Overview</button>}
         <span className="right">
           <button className="btn small primary" disabled={!live.some((r) => awaitingBegin(r))}
             onClick={() => live.forEach((r) => awaitingBegin(r) && send(r, "command/begin_goals"))}>Begin all</button>
@@ -636,19 +655,19 @@ export default function Plans() {
             onClear={() => live.forEach((r) => r.server && r.server.goals.length && clearRobot(r))} />
           {!collapsed && <button className="btn small" disabled={!robots.some((r) => r.history.length)}
             title="Remove finished and cancelled goals from every list. The robots are not affected."
-            onClick={() => { robots.forEach((r) => { r.history = []; }); touch(); }}>Reset all</button>}
+            onClick={() => { robots.forEach((r) => { r.history = []; }); touch(); }}>Clear Completed</button>}
         </span>
       </div>
       {collapsed ? (
         <div className="summary">
+          {robots.length > 1 && <div className="hint">Hover over a robot's card to isolate its route.</div>}
           <div className="sum-cards">{robots.map((r) => <Card key={r.host} r={r} />)}</div>
-          <AddRobot compact />
+          <AddRobot />
         </div>
       ) : (<>
         <div className="board-scroll">
-          <div className="lanes" style={{ minWidth: `calc(${robots.length} * 164px + 148px)` }}>
+          <div className="lanes" style={{ minWidth: `calc(${robots.length} * 164px)` }}>
             {robots.map((r) => <Lane key={r.host} r={r} />)}
-            <div className="add-lane"><AddRobot /></div>
           </div>
         </div>
         <EventLegend />
