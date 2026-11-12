@@ -26,7 +26,8 @@ The bridge starts without the navigator and reattaches when it comes up.
 Socket.IO events sent to the browser:
   robot/info       {name, hostname, namespace, online, controllers}
   snapshot         {info, graph, robot, server, route, map_info, events}  (on connect)
-  graph/state, graph/update, robot/state, server/state, route, map_info, adg/event
+  graph/state, graph/update, robot/state, route, map_info, adg/event
+  server/state     its goals, plus `session`, which changes when the navigator restarts
 Commands accepted (each replies with {ok, error?}):
   command/add_goal, command/cancel_goal, command/begin_goals, command/pause,
   command/localize, command/start_merge, command/confirm_merge,
@@ -106,6 +107,11 @@ class BridgeNode(Node):
     self.events = {}          # (robot_id, hash) -> event, from the transient-local ADG topic
     self.controllers = []
     self.online = False
+    # A navigator that restarts, or reloads its graph, starts with a new mission server and an
+    # empty queue. The session number changes then, so the console doesn't take the goals
+    # that vanished with the old one as completed. A new server_state publisher marks it.
+    self.nav_session = 0
+    self._server_pub_gids = set()
     # navigator lifecycle (navigator_manager): available is False for a navigator started without it
     self.setup = {"available": False, "state": "unknown", "status": "", "data_dir": ""}
     self._setup_busy = threading.Lock()
@@ -166,7 +172,7 @@ class BridgeNode(Node):
       self._set("robot", rj.robot_state_from_ros(res.robot_state))
     res = self._call(self._server_cli, ServerStateSrv.Request())
     if res is not None:
-      self._set("server", rj.server_state_from_ros(res.server_state))
+      self._set("server", self._with_session(rj.server_state_from_ros(res.server_state)))
     res = self._call(self._route_cli, FollowingRouteSrv.Request())
     if res is not None:
       self._set("route", rj.route_from_ros(res.following_route))
@@ -191,6 +197,10 @@ class BridgeNode(Node):
     if online != self.online:
       self.online = online
       logger.info("Navigator is %s", "up" if online else "down")
+      if not online:
+        with self._lock:
+          self.nav_session += 1
+          self._server_pub_gids = set()
       if online:
         threading.Thread(target=self._refresh_and_push, daemon=True).start()
         return
@@ -347,8 +357,22 @@ class BridgeNode(Node):
     self._set("route", data)
     self._emit("route", data)
 
+  def _with_session(self, data):
+    """Tag a server state with the navigator session it came from."""
+    topic = (self.get_namespace().rstrip("/") + "/server_state")
+    gids = {bytes(i.endpoint_gid) for i in self.get_publishers_info_by_topic(topic)}
+    with self._lock:
+      if gids - self._server_pub_gids:   # a publisher not seen before: a new mission server
+        if self._server_pub_gids:
+          self.nav_session += 1
+        self._server_pub_gids = gids
+      elif gids:
+        self._server_pub_gids = gids     # forget publishers that have gone
+      data["session"] = self.nav_session
+    return data
+
   def _on_server_state(self, msg):
-    data = rj.server_state_from_ros(msg)
+    data = self._with_session(rj.server_state_from_ros(msg))
     self._set("server", data)
     self._emit("server/state", data)
 

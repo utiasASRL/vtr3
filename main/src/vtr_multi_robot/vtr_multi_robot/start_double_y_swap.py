@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Run a four-robot corner swap on the double_y graph, planned by mapf_learning/double_y_swap.py.
+
+The plan file (results/double_y_swap.jsonl) holds one plan per swap kind ("diagonal",
+"horizontal"). Each plan's `commands` give, per robot, drive segments along graph nodes
+(n0..n103). A segment can have gates, [k, b, t]: before driving it, wait until robot k has
+finished its hop b (planned for time t).
+
+That becomes VTR goals: robot k repeats to the end of hop b and emits event (k, b); the gated
+robot waits for that event, then repeats along its segment. VTR can't emit an event on the
+move, so every gate source is a stop, and there's no speed matching yet, so timing won't match
+the plan; only the order is kept, which is what keeps the robots apart.
+
+  ros2 run vtr_multi_robot start_double_y_swap.py                    # diagonal swap
+  ros2 run vtr_multi_robot start_double_y_swap.py --kind horizontal
+  ros2 run vtr_multi_robot start_double_y_swap.py --dry-run          # print the goals only
+
+Check NODE_RUNS against the real pose graph before running on robots.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from vtr_navigation_msgs.msg import ActionDependency, GoalHandle, MissionCommand
+
+DEFAULT_PLAN = os.path.expanduser("~/ASRL/mapf_learning/results/double_y_swap.jsonl")
+
+# Plan robots in mapf_learning's order: BL (n0), TL (n81), BR (n61), TR (n103).
+# namespace, ADG robot id (as in config/fleet.yaml, so the console names the events)
+ROBOTS = [
+    ("mr_green", 1),      # BL, starts at n0
+    ("prof_plum", 2),     # TL, starts at n81
+    ("col_mustard", 3),   # BR, starts at n61
+    ("mrs_peacock", 4),   # TR, starts at n103
+]
+
+# How graph nodes map to VTR vertices: (first node, last node, run). Node n is vertex
+# run-(n - first). Assumed: the main line BL->BR was taught as run 0, the top-left branch as
+# run 1 starting at the junction (n62 next to n24/n25), the top-right branch as run 2 starting
+# at its junction (n82 next to n41/n42).
+NODE_RUNS = [(0, 61, 0), (62, 81, 1), (82, 103, 2)]
+
+CONTROLLER = "bicycle_mpc"
+
+
+def vertex_of(node: str) -> int:
+    n = int(node.lstrip("n"))
+    for first, last, run in NODE_RUNS:
+        if first <= n <= last:
+            return (run << 32) | (n - first)
+    raise ValueError(f"{node} is not in NODE_RUNS")
+
+
+def vtext(v: int) -> str:
+    return f"{v >> 32}-{v & 0xFFFFFFFF}"
+
+
+# ---------------------------------------------------------------- mission commands
+def add_goal(gh: GoalHandle) -> MissionCommand:
+    msg = MissionCommand()
+    msg.type = MissionCommand.ADD_GOAL
+    msg.goal_handle = gh
+    return msg
+
+
+def select_controller(name):
+    gh = GoalHandle(type=GoalHandle.SELECT_CONTROLLER, controller_name=name)
+    return add_goal(gh), f"select controller {name}"
+
+
+def repeat(waypoints):
+    gh = GoalHandle(type=GoalHandle.REPEAT)
+    gh.waypoints = list(waypoints)
+    return add_goal(gh), "repeat to " + " -> ".join(vtext(v) for v in waypoints)
+
+
+def publish_event(robot_id, event_hash):
+    gh = GoalHandle(type=GoalHandle.PUBLISH_DEPENDENCY)
+    gh.dependency = ActionDependency(robot_id=robot_id, event_hash=event_hash)
+    return add_goal(gh), f"emit event ({robot_id}, {event_hash})"
+
+
+def wait_for_event(robot_id, event_hash):
+    gh = GoalHandle(type=GoalHandle.WAIT_FOR_DEPENDENCY)
+    gh.dependency = ActionDependency(robot_id=robot_id, event_hash=event_hash)
+    return add_goal(gh), f"wait for event ({robot_id}, {event_hash})"
+
+
+def localize(v):
+    msg = MissionCommand(type=MissionCommand.LOCALIZE, vertex=v)
+    return msg, f"localize at {vtext(v)}"
+
+
+def begin_goals():
+    return MissionCommand(type=MissionCommand.BEGIN_GOALS), "begin"
+
+
+# ---------------------------------------------------------------- plan -> goals
+def route_waypoints(nodes):
+    """Waypoints for driving along nodes: every point where the robot turns back, and the end.
+    VTR plans the shortest route between waypoints, which on this graph is the planned one."""
+    seq = [n for i, n in enumerate(nodes) if i == 0 or n != nodes[i - 1]]   # drop waits in place
+    wps = [seq[i] for i in range(1, len(seq) - 1) if seq[i - 1] == seq[i + 1]]
+    if len(seq) > 1:
+        wps.append(seq[-1])
+    return [vertex_of(n) for n in wps]
+
+
+def build(plan, base):
+    """Per plan robot: a list of (MissionCommand, description). Event (k, b) gets hash base + b."""
+    cmds = plan["commands"]
+    n = len(cmds)
+    if n != len(ROBOTS):
+        raise ValueError(f"the plan has {n} robots but ROBOTS lists {len(ROBOTS)}")
+
+    # flatten each robot's segments into hops: hop a goes from seq[a] to seq[a + 1]
+    seqs, gates_at = [], []
+    for segs in cmds:
+        seq, gates = [segs[0]["nodes"][0]], {}
+        for s in segs:
+            if s["nodes"][0] != seq[-1]:
+                raise ValueError("segments don't join up")
+            if s["gate"]:
+                gates[len(seq) - 1] = [(int(k), int(b)) for k, b, _ in s["gate"]]
+            seq += s["nodes"][1:]
+        if len(seq) > 1000:
+            raise ValueError("a robot has 1000 hops or more, which the event hashes don't allow for")
+        seqs.append(seq)
+        gates_at.append(gates)
+
+    # robot k emits (k, b) on arriving at the end of hop b, i.e. at node index b + 1
+    emits_at = [set() for _ in range(n)]
+    for gates in gates_at:
+        for g in gates.values():
+            for k, b in g:
+                emits_at[k].add(b + 1)
+
+    plans = []
+    for i in range(n):
+        seq, adg = seqs[i], ROBOTS[i][1]
+        out = [localize(vertex_of(seq[0])), select_controller(CONTROLLER)]
+        stops = sorted(set(gates_at[i]) | emits_at[i] | {len(seq) - 1})
+        at = 0
+        for idx in stops:
+            if idx > at:
+                out.append(repeat(route_waypoints(seq[at:idx + 1])))
+                at = idx
+            if idx in emits_at[i]:
+                out.append(publish_event(adg, base + idx - 1))
+            for k, b in gates_at[i].get(idx, []):
+                out.append(wait_for_event(ROBOTS[k][1], base + b))
+        out.append(begin_goals())
+        plans.append(out)
+    return plans
+
+
+# ---------------------------------------------------------------- sending
+class PlanSender(Node):
+    def __init__(self, plans):
+        super().__init__("double_y_swap_sender")
+        qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
+        self.plans = plans
+        self.pubs = [self.create_publisher(MissionCommand, f"/{ns}/vtr/mission_command", qos) for ns, _ in ROBOTS]
+
+    def send(self, interval):
+        # give the navigators time to discover the publishers
+        deadline = time.time() + 10.0
+        while time.time() < deadline and any(p.get_subscription_count() == 0 for p in self.pubs):
+            time.sleep(0.2)
+        for (ns, _), p in zip(ROBOTS, self.pubs):
+            if p.get_subscription_count() == 0:
+                self.get_logger().warning(f"no navigator is listening on /{ns}/vtr/mission_command")
+        time.sleep(1.0)
+        for step in range(max(len(p) for p in self.plans)):
+            for pub, plan in zip(self.pubs, self.plans):
+                if step < len(plan):
+                    pub.publish(plan[step][0])
+            time.sleep(interval)
+        self.get_logger().info("Plan sent")
+
+
+def main(argv=None):
+    argv = rclpy.utilities.remove_ros_args(sys.argv if argv is None else argv)[1:]
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--plan", default=DEFAULT_PLAN, help=f"plan file (default {DEFAULT_PLAN})")
+    p.add_argument("--kind", default="diagonal", help="which swap in the file (default diagonal)")
+    p.add_argument("--dry-run", action="store_true", help="print the goals without sending them")
+    p.add_argument("--interval", type=float, default=0.2, help="seconds between commands (default 0.2)")
+    p.add_argument("--run-id", type=int, default=None,
+                   help="makes this run's event hashes unique (default: from the clock). Navigators remember "
+                        "every event they've seen and the topic replays old ones, so reusing hashes from an "
+                        "earlier run would let waits pass at once")
+    a = p.parse_args(argv)
+
+    with open(a.plan) as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    plan = next((r for r in rows if r.get("kind") == a.kind), None)
+    if plan is None:
+        sys.exit(f"no '{a.kind}' plan in {a.plan}; it has: {', '.join(r.get('kind', '?') for r in rows)}")
+    run_id = a.run_id if a.run_id is not None else int(time.time()) % 10**9
+    base = run_id * 1000          # hop indices stay below 1000
+    plans = build(plan, base)
+    print(f"Run id {run_id}: event hashes are {base} + hop index")
+
+    for (ns, adg), cmds in zip(ROBOTS, plans):
+        drives = sum(1 for _, d in cmds if d.startswith("repeat"))
+        emits = sum(1 for _, d in cmds if d.startswith("emit"))
+        waits = sum(1 for _, d in cmds if d.startswith("wait"))
+        print(f"/{ns} (ADG id {adg}): {drives} repeats (each ends in a stop), {emits} events emitted, {waits} waits")
+        for _, d in cmds:
+            print(f"    {d}")
+    if a.dry_run:
+        return
+
+    rclpy.init()
+    node = PlanSender(plans)
+    try:
+        node.send(a.interval)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

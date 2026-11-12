@@ -61,6 +61,7 @@ function newRobot(host) {
     cancelled: new Set(), // goals this console cancelled, so they read as cancelled, not done
     succeeded: new Set(), // localize goals ended after the robot localized: they read as done
     clearing: false,
+    adoptSession: false,  // set on reconnecting: the next server state's session is taken as is
     merge: null,          // {stage: "setup", guess, half} | {stage: "active", window}
     socket: null,
   };
@@ -93,9 +94,26 @@ export function controllerChoices(r) {
 }
 export const robotByAdg = (id) => S.hosts.map((h) => S.robots[h]).find((r) => adgId(r).id === id);
 
+/**
+ * The navigator restarted or unloaded its graph, so its queue is gone: the goal that was
+ * running is recorded as cancelled (or done, for a localize that had succeeded), and goals
+ * that hadn't started are dropped.
+ */
+function endSession(r, prev) {
+  const cur = prev.server_state !== "EMPTY" && prev.goals.find((g) => goalKey(g) === goalKey({ id: prev.current_goal_id }));
+  if (cur) r.history.push({ ...cur, status: r.succeeded.has(goalKey(cur)) ? "done" : "cancelled" });
+  r.succeeded.clear();
+  r.cancelled.clear();
+}
+
 function onServer(r, s) {
   const prev = r.server;
-  if (prev) {
+  // after this console reconnects to the bridge, a different session number may only mean
+  // the bridge restarted, so it is taken as is
+  const restarted = prev && !r.adoptSession && prev.session !== undefined && s.session !== prev.session;
+  r.adoptSession = false;
+  if (restarted) endSession(r, prev);
+  else if (prev) {
     const now = new Set(s.goals.map(goalKey));
     const prevCurrent = goalKey({ id: prev.current_goal_id });
     for (const g of prev.goals) {
@@ -119,7 +137,7 @@ function onServer(r, s) {
 function connect(r) {
   const sock = io(bridgeUrl(r.host), { transports: ["websocket", "polling"], reconnection: true, reconnectionDelay: 1000 });
   r.socket = sock;
-  sock.on("connect", () => { r.conn = "connected"; changed(); });
+  sock.on("connect", () => { r.conn = "connected"; r.adoptSession = !!r.server; changed(); });
   sock.on("disconnect", () => { r.conn = "lost"; r.lostAt = Date.now(); changed(); });
   sock.on("connect_error", () => { if (r.conn !== "lost") { r.conn = r.info ? "lost" : "connecting"; r.lostAt = r.lostAt || Date.now(); } changed(); });
   sock.on("robot/info", (info) => { r.info = info; r.online = info.online; changed(); });
@@ -128,6 +146,10 @@ function connect(r) {
     if (d.graph) r.graph = indexGraph(d.graph);
     r.robot = d.robot; r.route = d.route; r.mapInfo = d.map_info;
     if (d.server) onServer(r, d.server);
+    else if (r.server) {   // the graph was unloaded, or a restarted bridge hasn't heard from the navigator yet
+      if (!r.adoptSession) endSession(r, r.server);
+      r.server = null;
+    }
     (d.events || []).forEach(addEvent);
     changed();
   });
