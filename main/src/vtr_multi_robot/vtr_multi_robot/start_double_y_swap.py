@@ -2,8 +2,7 @@
 """Run a four-robot corner swap on the double_y graph, planned by mapf_learning/double_y_swap.py.
 
 The plan file (results/double_y_swap.jsonl) holds one plan per swap kind ("diagonal",
-"horizontal"). Each plan's `commands` give, per robot, drive segments along graph nodes
-(n0..n103). A segment can have gates, [k, b, t]: before driving it, wait until robot k has
+"horizontal"). Each plan's `commands` give, per robot, drive segments along graph nodes. A segment can have gates, [k, b, t]: before driving it, wait until robot k has
 finished its hop b (planned for time t).
 
 That becomes VTR goals: robot k repeats to the end of hop b and emits event (k, b); the gated
@@ -15,13 +14,16 @@ the plan; only the order is kept, which is what keeps the robots apart.
   ros2 run vtr_multi_robot start_double_y_swap.py --kind horizontal
   ros2 run vtr_multi_robot start_double_y_swap.py --dry-run          # print the goals only
 
-Check NODE_RUNS against the real pose graph before running on robots.
+Graph nodes are named after VTR vertex ids (n<id>, id = run << 32 | minor), as written by
+$VTRROOT/vtr3_python/export_graphml.py. A plan made on the older graph with sequential names
+(n0..n103) is mapped through --graph: node n<i> is the i-th node in that file.
 """
 import argparse
 import json
 import os
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 import rclpy
 from rclpy.node import Node
@@ -29,31 +31,45 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from vtr_navigation_msgs.msg import ActionDependency, GoalHandle, MissionCommand
 
 DEFAULT_PLAN = os.path.expanduser("~/ASRL/mapf_learning/results/double_y_swap.jsonl")
+DEFAULT_GRAPH = os.path.join(os.getenv("VTRROOT", os.path.expanduser("~/ASRL/vtr3")), "vtr3_python", "double_y.graphml")
 
-# Plan robots in mapf_learning's order: BL (n0), TL (n81), BR (n61), TR (n103).
+# Plan robots in mapf_learning's order: BL (0-0), TL (2-19), BR (0-61), TR (4-21).
 # namespace, ADG robot id (as in config/fleet.yaml, so the console names the events)
 ROBOTS = [
-    ("mr_green", 1),      # BL, starts at n0
-    ("prof_plum", 2),     # TL, starts at n81
-    ("col_mustard", 3),   # BR, starts at n61
-    ("mrs_peacock", 4),   # TR, starts at n103
+    ("mr_green", 1),      # BL, starts at 0-0
+    ("prof_plum", 2),     # TL, starts at 2-19
+    ("col_mustard", 3),   # BR, starts at 0-61
+    ("mrs_peacock", 4),   # TR, starts at 4-21
 ]
-
-# How graph nodes map to VTR vertices: (first node, last node, run). Node n is vertex
-# run-(n - first). Assumed: the main line BL->BR was taught as run 0, the top-left branch as
-# run 1 starting at the junction (n62 next to n24/n25), the top-right branch as run 2 starting
-# at its junction (n82 next to n41/n42).
-NODE_RUNS = [(0, 61, 0), (62, 81, 1), (82, 103, 2)]
 
 CONTROLLER = "bicycle_mpc"
 
+VERTEX = {}   # plan node name -> VTR vertex id, filled by map_nodes()
+
+
+def graph_ids(path):
+    """VTR vertex ids of the graphml's nodes, in file order."""
+    ns = {"g": "http://graphml.graphdrawing.org/xmlns"}
+    return [int(n.get("id").lstrip("n")) for n in ET.parse(path).getroot().iter(f"{{{ns['g']}}}node")]
+
+
+def map_nodes(plan, ids):
+    """Plan node names to vertex ids: directly if the plan uses vertex ids, else by position."""
+    names = {n for segs in plan["commands"] for s in segs for n in s["nodes"]}
+    nums = {name: int(name.lstrip("n")) for name in names}
+    known = set(ids)
+    if all(v in known for v in nums.values()):
+        VERTEX.update(nums)
+        return "the plan's nodes are vertex ids"
+    if all(v < len(ids) for v in nums.values()):
+        VERTEX.update({name: ids[v] for name, v in nums.items()})
+        return "the plan's nodes are numbered in order; mapped to vertex ids by their position in the graph"
+    missing = sorted(n for n, v in nums.items() if v not in known)[:5]
+    raise ValueError(f"plan nodes such as {', '.join(missing)} aren't in the graph")
+
 
 def vertex_of(node: str) -> int:
-    n = int(node.lstrip("n"))
-    for first, last, run in NODE_RUNS:
-        if first <= n <= last:
-            return (run << 32) | (n - first)
-    raise ValueError(f"{node} is not in NODE_RUNS")
+    return VERTEX[node]
 
 
 def vtext(v: int) -> str:
@@ -188,6 +204,7 @@ def main(argv=None):
     argv = rclpy.utilities.remove_ros_args(sys.argv if argv is None else argv)[1:]
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--plan", default=DEFAULT_PLAN, help=f"plan file (default {DEFAULT_PLAN})")
+    p.add_argument("--graph", default=DEFAULT_GRAPH, help=f"graphml with VTR vertex ids (default {DEFAULT_GRAPH})")
     p.add_argument("--kind", default="diagonal", help="which swap in the file (default diagonal)")
     p.add_argument("--dry-run", action="store_true", help="print the goals without sending them")
     p.add_argument("--interval", type=float, default=0.2, help="seconds between commands (default 0.2)")
@@ -204,6 +221,7 @@ def main(argv=None):
         sys.exit(f"no '{a.kind}' plan in {a.plan}; it has: {', '.join(r.get('kind', '?') for r in rows)}")
     run_id = a.run_id if a.run_id is not None else int(time.time()) % 10**9
     base = run_id * 1000          # hop indices stay below 1000
+    print(f"Graph {a.graph}: " + map_nodes(plan, graph_ids(a.graph)))
     plans = build(plan, base)
     print(f"Run id {run_id}: event hashes are {base} + hop index")
 
