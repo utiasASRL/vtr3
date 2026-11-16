@@ -11,7 +11,7 @@ import {
   currentGoal, queuedGoals, awaitingBegin, localizeSucceeded, controllerChoices, vName, vFull, resolveVertex, vertexWindow, windowGuess, sharedGraph,
   graphName, onPrimaryGraph, primaryRobot,
 } from "./store";
-import { depKey, distance, eventStyle, fmtTime, goalKey } from "./util";
+import { depKey, distance, eventStyle, goalKey } from "./util";
 import { clampHalf, graphRoot } from "./PoseGraph";
 import { graphLabel, loadedGraph, openSetup, setupOf } from "./Setup";
 
@@ -107,8 +107,7 @@ function where(r) {
   const rs = r.robot;
   if (!rs || !rs.valid) return "no position";
   if (!rs.localized) return "not localized";
-  const route = r.route && r.route.ids;
-  return route && rs.index >= 0 && rs.index < route.length ? `@${vName(route[rs.index])}` : "localized";
+  return "localized";
 }
 
 function confirmArmed(id) { return S.ui.confirm && S.ui.confirm.id === id && S.ui.confirm.until > Date.now(); }
@@ -506,13 +505,15 @@ function GraphChip({ r }) {
   );
 }
 
-function RobotTitle({ r, onRemove }) {
+/** Name, connection and ADG id. On the summary cards, other robots also get a × to stop monitoring them. */
+function RobotTitle({ r, removable }) {
   const a = adgId(r);
   return (
     <div className="lane-title">
       <b title={r.host}>{displayName(r)}</b><ConnIcon r={r} />
       <span className="adg mono" title={`ADG robot id${a.auto ? ", assigned automatically; set adg_id in the fleet config" : ""}`}>#{a.id}{a.auto ? "*" : ""}</span>
-      {onRemove && <button className="rm" aria-label={`Disconnect ${displayName(r)}`} title="Stop monitoring this robot. The robot keeps running its plan." onClick={onRemove}>×</button>}
+      {removable && r.host !== S.primary && <button className="rm" aria-label={`Disconnect ${displayName(r)}`}
+        title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>×</button>}
     </div>
   );
 }
@@ -528,7 +529,6 @@ function RobotActions({ r }) {
       {live && n > 0 && <button className="btn small primary" onClick={() => send(r, "command/begin_goals")}>Begin{n > 1 ? ` ${n}` : ""}</button>}
       {live && running && <button className="btn small" onClick={() => send(r, "command/pause", { pause: !paused })}>{paused ? "Resume" : "Pause"}</button>}
       {live && s && s.goals.length > 0 && <ClearButton id={r.host} label="Clear" onClear={() => clearRobot(r)} />}
-      {r.host !== S.primary && <button className="btn small" title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>Disconnect</button>}
     </div>
   );
 }
@@ -544,12 +544,9 @@ function OffGraph({ r, lane }) {
     <div className={(lane ? `lane ${r.conn}` : "sum") + " off-graph"} style={{ "--rc": robotColor(r) }}
       title="This robot is on a different pose graph from the one shown, so the console sends it no commands.">
       <div className={lane ? "lane-head" : undefined}>
-        <RobotTitle r={r} onRemove={lane ? null : () => removeRobot(r.host)} />
-        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><GraphChip r={r} /></div>
+        <RobotTitle r={r} removable={!lane} />
+        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span>{!lane && <GraphChip r={r} />}</div>
         <div className="off-note">{why} Not controlled here.</div>
-        {lane && <div className="lane-actions">
-          <button className="btn small" title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>Disconnect</button>
-        </div>}
       </div>
     </div>
   );
@@ -565,7 +562,7 @@ function Lane({ r }) {
       onMouseEnter={() => { S.ui.hoverRobot = r.host; touch(); }} onMouseLeave={() => { S.ui.hoverRobot = null; touch(); }}>
       <div className="lane-head">
         <RobotTitle r={r} />
-        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="mono">{where(r)}</span><GraphChip r={r} /></div>
+        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="mono">{where(r)}</span></div>
         {r.conn === "lost" && <div className="lost-note">Last known state, {Math.floor((Date.now() - r.lostAt) / 1000)} s old. Retrying.</div>}
         <RobotActions r={r} />
       </div>
@@ -597,7 +594,7 @@ function Card({ r }) {
   return (
     <div className="sum" style={{ "--rc": robotColor(r) }}
       onMouseEnter={() => { S.ui.hoverRobot = r.host; touch(); }} onMouseLeave={() => { S.ui.hoverRobot = null; touch(); }}>
-      <RobotTitle r={r} onRemove={r.host === S.primary ? null : () => removeRobot(r.host)} />
+      <RobotTitle r={r} removable />
       <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="count">{queued} queued</span><GraphChip r={r} /></div>
       <div className="now"><span className="lbl">{where(r)}</span>{now}</div>
       <MergeControls r={r} />
@@ -629,23 +626,6 @@ function knownEvents() {
   const sorted = [...keys.entries()].sort(([, a], [, b]) => a.robot_id - b.robot_id || a.hash - b.hash);
   sorted.forEach(([k]) => eventStyle(S.evStyles, k));
   return sorted;
-}
-
-function EventLegend() {
-  const sorted = knownEvents();
-  return (
-    <div className="events">
-      <span className="label">ADG events</span>
-      {sorted.length ? sorted.map(([k, dep]) => {
-        const e = S.events.get(k), src = robotByAdg(dep.robot_id);
-        return (
-          <span key={k} className={`evt${S.ui.hoverDep === k ? " hl" : ""}`} style={S.ui.hoverDep === k ? { "--hl": eventStyle(S.evStyles, k).color } : undefined}>
-            <Badge dep={dep} /><span title={e ? `published at ${fmtTime(e.t)}` : "not yet published"}>{src ? displayName(src) : `#${dep.robot_id}`}</span>
-          </span>
-        );
-      }) : <span className="none">No events in any plan.</span>}
-    </div>
-  );
 }
 
 // ------------------------------------------------------------------ panel
@@ -687,7 +667,6 @@ export default function Plans() {
             {robots.map((r) => <Lane key={r.host} r={r} />)}
           </div>
         </div>
-        <EventLegend />
       </>)}
     </section>
   );

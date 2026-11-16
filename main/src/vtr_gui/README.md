@@ -98,8 +98,8 @@ The same works from the command line, e.g.
   waypoint name. A localize goal holds once localized; its ✓ ends it as a success.
 - **ADG events** have a colour and shape each. Emit event picks an unused hash
   itself, and Wait for event chooses among the events in the plans by symbol.
-  The symbol shows on every Emit and Wait for that uses it and in the legend
-  (with the robot that emits it), and fills in once the event is published.
+  The symbol shows on every Emit and Wait for that uses it, and fills in once the
+  event is published.
 - **Merge** during a teach: pick a guess and a window on the map. The proposal
   updates live as the robot drives, then Accept closes the loop or Reject keeps
   teaching. **Finish** ends the teach without a closure.

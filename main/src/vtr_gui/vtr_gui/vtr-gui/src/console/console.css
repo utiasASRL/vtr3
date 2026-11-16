@@ -95,6 +95,9 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .pill { font-size: 12.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
 .pill.ok { --c: var(--ok); } .pill.wait { --c: var(--wait); } .pill.pause { --c: var(--pause); } .pill.idle { --c: var(--muted); } .pill.bad { --c: var(--bad); }
 .lane-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+/* keep the row's height while buttons come and go, so the lane doesn't jump between states */
+.lane-head .lane-actions { min-height: 25px; }
+.lane-head .lane-stats { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
 .lost-note { font-size: 13px; color: var(--bad); }
 .conn-ic { display: inline-flex; width: 14px; height: 14px; flex: none; }
 .conn-ic svg { width: 14px; height: 14px; }
@@ -165,13 +168,6 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .ng-foot { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .err { font-size: 13px; color: var(--bad); flex-basis: 100%; }
 
-.events { border-top: 1px solid var(--line); padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 5px 7px; align-items: center; font-size: 14px; }
-.events .label { color: var(--muted); font-weight: 600; font-size: 12.5px; letter-spacing: 0.05em; text-transform: uppercase; margin-right: 2px; }
-.evt { display: inline-flex; gap: 5px; align-items: center; padding: 2px 7px 2px 5px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--line); }
-.evt.hl { box-shadow: 0 0 0 2px var(--hl); }
-.evt .mono { font-size: 12.5px; }
-.evt .t { color: var(--muted); }
-.events .none { color: var(--muted); }
 .ev-new { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--ink); }
 .ev-pick { display: flex; flex-wrap: wrap; gap: 5px; }
 .ev-opt { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px 3px 5px; font-size: 14px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); cursor: pointer; }
