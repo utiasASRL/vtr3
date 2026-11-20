@@ -32,7 +32,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
-from vtr_navigation_msgs.msg import (ActionDependency, GoalHandle, GraphRoute, GraphState, GraphVertex,
+from vtr_navigation_msgs.msg import (ActionDependency, AnnotateRoute, GoalHandle, GraphRoute, GraphState, GraphVertex,
                                      MissionCommand, MoveGraph, RobotState, ServerState, UpdateWaypoint)
 from vtr_navigation_msgs.srv import FollowingRoute as FollowingRouteSrv
 from vtr_navigation_msgs.srv import GraphState as GraphStateSrv
@@ -107,6 +107,7 @@ class FakeNavigator(Node):
     run, minor = (int(x) for x in start.split("-"))
 
     self.pos, self.adj, self.names = build_graph()
+    self.types = {v: RUN_TYPES.get(v >> 32, 5) for v in self.pos}   # corridor type per vertex
     # graph alignment on the map, as the navigator's map info; MoveGraph changes it
     self.map = {"lat": LAT0, "lng": LNG0, "theta": 0.0, "scale": 1.0}
     self.vertex = vid(run, minor)      # where the robot really is
@@ -135,6 +136,7 @@ class FakeNavigator(Node):
     self.create_subscription(MissionCommand, "mission_command", self._on_command, 10)
     self.create_subscription(UpdateWaypoint, "update_waypoint", self._on_waypoint, 10)
     self.create_subscription(MoveGraph, "move_graph", self._on_move_graph, 10)
+    self.create_subscription(AnnotateRoute, "annotate_route", self._on_annotate, 10)
     self.create_service(GraphStateSrv, "graph_state_srv", lambda q, r: self._fill(r, "graph_state", self._graph_msg()))
     self.create_service(RobotStateSrv, "robot_state_srv", lambda q, r: self._fill(r, "robot_state", self._robot_msg()))
     self.create_service(ServerStateSrv, "server_state_srv", lambda q, r: self._fill(r, "server_state", self._server_msg()))
@@ -160,11 +162,18 @@ class FakeNavigator(Node):
     runs = {}
     for v in sorted(self.pos):
       runs.setdefault(v >> 32, []).append(v)
-    for run, ids in runs.items():
-      g.fixed_routes.append(GraphRoute(ids=ids, type=RUN_TYPES.get(run, 5)))
+    for ids in runs.values():   # one route per stretch of a run with one corridor type, as the navigator does
+      route = [ids[0]]
+      for v in ids[1:]:
+        if self.types[v] != self.types[route[-1]]:
+          g.fixed_routes.append(GraphRoute(ids=route + [v], type=self.types[route[-1]]))
+          route = [v]
+        else:
+          route.append(v)
+      g.fixed_routes.append(GraphRoute(ids=route, type=self.types[route[-1]]))
     for v, p in self.pos.items():
       lat, lng = self.to_ll(p)
-      g.vertices.append(GraphVertex(id=v, neighbors=self.adj.get(v, []), lat=lat, lng=lng, theta=0.0, type=0,
+      g.vertices.append(GraphVertex(id=v, neighbors=self.adj.get(v, []), lat=lat, lng=lng, theta=0.0, type=self.types[v],
                                     name=self.names.get(v, "")))
     return g
 
@@ -249,6 +258,13 @@ class FakeNavigator(Node):
       self.names[msg.vertex_id] = msg.name
     else:
       self.names.pop(msg.vertex_id, None)
+    self.graph_pub.publish(self._graph_msg())
+
+  def _on_annotate(self, msg):
+    # as GraphMapServer::annotateRouteCallback: set each vertex's type, republish the graph
+    for v in msg.ids:
+      if v in self.types:
+        self.types[v] = msg.type
     self.graph_pub.publish(self._graph_msg())
 
   def _on_dep(self, msg):

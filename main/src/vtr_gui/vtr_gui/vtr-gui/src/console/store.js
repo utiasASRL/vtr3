@@ -33,7 +33,7 @@ export const S = {
   evStyles: new Map(),
   drafts: {},           // host -> new-goal draft
   // moveGraph: {root, dlat, dlng, theta, scale} while the graph is being aligned by hand
-  ui: { collapsed: true, picking: null, hoverRobot: null, hoverDep: null, naming: null, confirm: null, toast: null, moveGraph: null, setup: null },
+  ui: { collapsed: true, picking: null, hoverRobot: null, hoverDep: null, naming: null, confirm: null, toast: null, moveGraph: null, setup: null, corridor: null },
   t0: Date.now(),
 };
 

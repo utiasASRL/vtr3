@@ -105,6 +105,11 @@ The same works from the command line, e.g.
   teaching. **Finish** ends the teach without a closure.
 - **Name waypoints** on the pose graph header names a vertex on every connected
   robot's graph.
+- **Set Corridor Width** on the pose graph header sets how far robots may stray from the
+  taught path, either side, on a window of vertices around a clicked vertex (as for
+  localize) or on the whole graph. The map previews the selection at the new width. The
+  navigator supports 0.2, 0.5, 1.0, 1.5, 2.0, 2.5 and 10 m, so a typed width snaps to the
+  nearest. Apply sets it on every connected robot's copy of the graph.
 - **Move Graph** aligns the pose graph with the satellite map by hand. Apply gives
   every robot on the graph the same absolute position, rotation and scale (the shown
   graph's plus the move), so copies that drifted apart line up again. It warns when a

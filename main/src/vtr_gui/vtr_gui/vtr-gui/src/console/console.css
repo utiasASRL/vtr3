@@ -180,6 +180,7 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .mergebar .note { color: var(--muted); }
 .mergebar input { font-size: 14px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); width: 130px; }
 .mergebar .err { flex-basis: auto; }
+.mergebar input.narrow { width: 56px; }
 
 .toast { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--panel); padding: 8px 14px; border-radius: 6px; font-size: 15px; z-index: 1000; max-width: calc(100vw - 32px); }
 
@@ -190,6 +191,7 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .pg-host.picking .pg-map, .pg-host.picking .leaflet-interactive { cursor: crosshair; }
 .pg-edge { stroke: #e3261b; stroke-opacity: 1; }   /* pose graph: red reads best on satellite imagery */
 .pg-corridor { stroke: #e3261b; stroke-opacity: 0.2; }   /* corridor width, same red as the path */
+.pg-edge-sel { stroke: #ffd400; stroke-opacity: 1; }   /* corridor tool: the path it will change */
 .pg-wp { fill: #ffffff; fill-opacity: 1; stroke: #1b2026; stroke-width: 2; }
 .leaflet-tooltip.pg-wp-label { background: rgba(21, 28, 35, 0.82); color: #fff; border: 0; box-shadow: none; font: 600 16px var(--font-ui); padding: 2px 8px; border-radius: 5px; }
 /* map overlay toggles, top right of the map */

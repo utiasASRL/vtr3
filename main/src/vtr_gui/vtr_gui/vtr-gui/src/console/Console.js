@@ -8,7 +8,7 @@ import React, { useEffect, useRef } from "react";
 
 import "./console.css";
 import { S, sharedGraph, start, touch, useStore, displayName, graphName, offGraphRobots, primaryRobot } from "./store";
-import Plans, { MergeSetupBar, MoveGraphBar, NameBar, startMoveGraph, startNaming } from "./Plans";
+import Plans, { CorridorBar, MergeSetupBar, MoveGraphBar, NameBar, startCorridor, startMoveGraph, startNaming } from "./Plans";
 import PoseGraph from "./PoseGraph";
 import SetupDialog, { openSetup, setupOf } from "./Setup";
 
@@ -54,6 +54,7 @@ export default function Console() {
       const field = S.ui.picking.field;
       if (field === "merge") S.hosts.forEach((h) => { const r = S.robots[h]; if (r.merge && r.merge.stage === "setup") r.merge = null; });
       if (field === "name") S.ui.naming = null;
+      if (field === "corridor") S.ui.corridor = null;
       S.ui.picking = null;
       touch();
     };
@@ -71,10 +72,11 @@ export default function Console() {
   const canChoose = S.hosts.some((h) => S.robots[h].conn === "connected" && setupOf(S.robots[h]).available);
   const merging = S.hosts.some((h) => S.robots[h].merge && S.robots[h].merge.stage === "setup");
   let right;
-  if (merging || S.ui.naming || S.ui.moveGraph) right = null;
+  if (merging || S.ui.naming || S.ui.moveGraph || S.ui.corridor) right = null;
   else if (pick) right = <><span className="picking-note">Click vertices to {pick.field === "waypoints" ? "add waypoints" : "set the vertex"} for {displayName(S.robots[pick.host])}</span>
     <button className="btn small" onClick={() => { S.ui.picking = null; touch(); }}>Done</button></>;
-  else right = <><button className="btn small" disabled={!graph} onClick={startNaming}>Name waypoints</button>
+  else right = <><button className="btn small" disabled={!graph} onClick={startNaming}>Name Waypoints</button>
+    <button className="btn small" disabled={!graph} title="Set how far robots may stray from the taught path, on part of the graph or all of it" onClick={startCorridor}>Set Corridor Width</button>
     <button className="btn small" disabled={!graph} title="Align the pose graph with the satellite map by hand" onClick={startMoveGraph}>Move Graph</button></>;
 
   return (
@@ -107,6 +109,7 @@ export default function Console() {
             <MergeSetupBar />
             <NameBar />
             <MoveGraphBar />
+            <CorridorBar />
             <span className="right">{right}</span>
           </div>
           <div className="map-wrap">

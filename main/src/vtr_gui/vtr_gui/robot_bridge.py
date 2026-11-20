@@ -33,6 +33,7 @@ Commands accepted (each replies with {ok, error?}):
   command/localize, command/start_merge, command/confirm_merge,
   command/continue_teach, command/update_waypoint,
   command/move_graph {lat, lng, theta, scale}: the absolute alignment wanted
+  command/annotate_route {ids, type}: corridor type 0..6 on those vertices
   setup/graphs, setup/load {path, new}, setup/unload   (choose the pose graph)
 """
 
@@ -65,7 +66,7 @@ from lifecycle_msgs.msg import Transition
 from lifecycle_msgs.srv import ChangeState, GetState
 from ament_index_python.packages import get_package_share_directory
 
-from vtr_navigation_msgs.msg import (ActionDependency, GraphRoute, GraphState, GraphUpdate, MissionCommand,
+from vtr_navigation_msgs.msg import (ActionDependency, AnnotateRoute, GraphRoute, GraphState, GraphUpdate, MissionCommand,
                                      MoveGraph, RobotState, ServerState, UpdateWaypoint)
 from vtr_navigation_msgs.srv import FollowingRoute as FollowingRouteSrv
 from vtr_navigation_msgs.srv import GraphState as GraphStateSrv
@@ -139,6 +140,7 @@ class BridgeNode(Node):
     self._mission_pub = self.create_publisher(MissionCommand, "mission_command", 10)
     self._waypoint_pub = self.create_publisher(UpdateWaypoint, "update_waypoint", 10)
     self._move_graph_pub = self.create_publisher(MoveGraph, "move_graph", 10)
+    self._annotate_pub = self.create_publisher(AnnotateRoute, "annotate_route", 10)
 
     self.create_timer(1.0, self._check_online, callback_group=group)
 
@@ -393,6 +395,12 @@ class BridgeNode(Node):
       raise RuntimeError("the navigator is not running")
     self._waypoint_pub.publish(msg)
 
+  def annotate_route(self, msg):
+    """Set the corridor width on some vertices; the navigator republishes the graph after."""
+    if not self.online:
+      raise RuntimeError("the navigator is not running")
+    self._annotate_pub.publish(msg)
+
   def move_graph(self, target):
     """Align the graph at an absolute {lat, lng, theta, scale}; see ros_json.move_graph_to_ros."""
     if not self.online:
@@ -504,7 +512,8 @@ def make_app(node_ref):
       try:
         msg = build(data or {})
         node = node_ref()
-        {"mission": node.mission_command, "waypoint": node.update_waypoint, "move_graph": node.move_graph}[send](msg)
+        {"mission": node.mission_command, "waypoint": node.update_waypoint, "move_graph": node.move_graph,
+         "annotate": node.annotate_route}[send](msg)
         logger.info("%s %s", name, data or "")
         return {"ok": True}
       except Exception as e:
@@ -523,6 +532,7 @@ def make_app(node_ref):
   command("command/continue_teach", lambda d: rj.simple_command(MissionCommand.CONTINUE_TEACH))
   command("command/update_waypoint", rj.update_waypoint_to_ros, send="waypoint")
   command("command/move_graph", lambda d: d, send="move_graph")
+  command("command/annotate_route", rj.annotate_route_to_ros, send="annotate")
 
   def setup_handler(name, fn):
     def handler(data=None):

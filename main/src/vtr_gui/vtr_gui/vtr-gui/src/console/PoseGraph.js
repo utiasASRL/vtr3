@@ -38,6 +38,29 @@ export function corridorHalfWidth(type) {
   return [0.2, 0.5, 1.0, 1.5, 2.0, 2.5][type] ?? 10.0;
 }
 
+// The navigator stores a corridor type per vertex; these are the half-widths it maps types
+// 0..6 to (as corridorHalfWidth above and vtr_pose_graph's terrian_type_corridor_width).
+const CORRIDOR_WIDTHS = [0, 1, 2, 3, 4, 5, 6].map(corridorHalfWidth);
+
+/** The vertices the corridor tool has selected: a window around the clicked vertex, or all. */
+export function corridorIds(c) {
+  const g = sharedGraph();
+  if (!c || !g) return [];
+  if (c.whole) return g.vertices.map((v) => v.id);
+  if (c.center === null) return [];
+  const n = parseInt(c.half, 10);
+  return vertexWindow(c.center, Number.isFinite(n) && n >= 0 ? Math.min(n, 1000) : 0);
+}
+
+/** A typed half-width: the corridor type nearest it, and that type's width; null if not a width. */
+export function corridorType(text) {
+  const w = parseFloat(String(text).trim());
+  if (!(w > 0)) return null;
+  let best = 0;
+  CORRIDOR_WIDTHS.forEach((x, i) => { if (Math.abs(x - w) < Math.abs(CORRIDOR_WIDTHS[best] - w)) best = i; });
+  return { type: best, width: CORRIDOR_WIDTHS[best] };
+}
+
 const M_PER_DEG = 111320;
 const HANDLE_R = 70;  // px from the root to the rotate and scale handles at scale 1
 
@@ -136,7 +159,12 @@ export default function PoseGraph({ store }) {
     const m = map.current;
     const names = graph.vertices.filter((v) => v.name).map((v) => v.id + v.name).join("|");
     const namesOn = showNames || !!S.ui.naming;   // naming needs to see the names
-    const key = [graph.vertices.length, names, namesOn, m.getZoom(), mg ? [mg.dlat, mg.dlng, mg.theta, mg.scale].join(",") : ""].join("#");
+    // corridor tool: the selected vertices are drawn at the width being set, instead of their own
+    const cw = S.ui.corridor;
+    const cwSnap = cw ? corridorType(cw.width) : null;
+    const cwSel = cw ? new Set(corridorIds(cw)) : null;
+    const cwKey = cw ? [cw.whole, cw.center, cw.half, cwSnap ? cwSnap.width : ""].join(",") : "";
+    const key = [graph.vertices.length, names, namesOn, m.getZoom(), mg ? [mg.dlat, mg.dlng, mg.theta, mg.scale].join(",") : "", cwKey].join("#");
     if (drawnKey.current.key === key && drawnKey.current.graph === graph) return;
     drawnKey.current = { key, graph };
     const layer = graphLayer.current;
@@ -148,11 +176,31 @@ export default function PoseGraph({ store }) {
       // under a solid spine along the path
       const ppm = pxPerMetre(m);
       const lines = routes.map((route) => ({ route, pts: route.ids.map((i) => graph.byId.get(i)).filter(Boolean).map(ll) }));
+      const corridor = (pts, half) => L.polyline(pts, { className: "pg-corridor", weight: Math.max(2, 2 * half * ppm),
+        lineCap: "butt", lineJoin: "round", interactive: false }).addTo(layer);
       for (const { route, pts } of lines) {
-        L.polyline(pts, { className: "pg-corridor", weight: Math.max(2, 2 * corridorHalfWidth(route.type) * ppm),
-          lineCap: "butt", lineJoin: "round", interactive: false }).addTo(layer);
+        if (!cwSel || !cwSnap) { corridor(pts, corridorHalfWidth(route.type)); continue; }
+        // split the route where it enters or leaves the selection
+        const ids = route.ids.filter((i) => graph.byId.has(i));
+        let from = 0;
+        const picked = (k) => cwSel.has(ids[k]) && cwSel.has(ids[k + 1]);
+        for (let k = 1; k <= ids.length - 1; k++) {
+          if (k === ids.length - 1 || picked(k) !== picked(from)) {
+            corridor(pts.slice(from, k + 1), picked(from) ? cwSnap.width : corridorHalfWidth(route.type));
+            from = k;
+          }
+        }
       }
       for (const { pts } of lines) L.polyline(pts, { className: "pg-edge", weight: 2, interactive: false }).addTo(layer);
+      if (cwSel) {
+        // the path through the selection changes colour; its corridor keeps the corridor's own
+        const segs = [];
+        for (const id of cwSel) {
+          const v = graph.byId.get(id);
+          if (v) for (const n of v.neighbors) if (n > id && cwSel.has(n) && graph.byId.has(n)) segs.push([ll(v), ll(graph.byId.get(n))]);
+        }
+        if (segs.length) L.polyline(segs, { className: "pg-edge-sel", weight: 4, interactive: false }).addTo(layer);
+      }
     } else {
       // no routes from this navigator: draw the bare graph
       const segs = [];
@@ -264,6 +312,10 @@ export default function PoseGraph({ store }) {
         L.marker(posLL, { pane: "robots", interactive: false, opacity: op, icon: arrowIcon(color, r.robot.theta + tf.dTheta, { cross: lost, faded: !lost && !loc }) }).addTo(layer);
       }
     }
+
+    // corridor tool: mark the clicked vertex; the corridor itself is drawn at the new width above
+    const cwt = S.ui.corridor;
+    if (cwt && cwt.center !== null && !cwt.whole) ring(cwt.center, "#e3261b");
   });
 
   // Leaflet owns the inner element's classes; React only toggles the wrapper

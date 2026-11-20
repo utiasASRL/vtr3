@@ -12,7 +12,7 @@ import {
   graphName, onPrimaryGraph, primaryRobot,
 } from "./store";
 import { depKey, distance, eventStyle, goalKey } from "./util";
-import { clampHalf, graphRoot } from "./PoseGraph";
+import { clampHalf, corridorHalfWidth, corridorIds, corridorType, graphRoot } from "./PoseGraph";
 import { graphLabel, loadedGraph, openSetup, setupOf } from "./Setup";
 
 // ------------------------------------------------------------------ small pieces
@@ -201,7 +201,7 @@ export function startMoveGraph() {
   const g = sharedGraph();
   if (!g || !g.vertices.length) return;
   const root = graphRoot(g);
-  S.ui.picking = null; S.ui.naming = null;
+  S.ui.picking = null; S.ui.naming = null; S.ui.corridor = null;
   S.ui.moveGraph = { root: { lat: root.lat, lng: root.lng }, dlat: 0, dlng: 0, theta: 0, scale: 1 };
   touch();
 }
@@ -274,7 +274,7 @@ export function NameBar() {
   return (
     <span className="mergebar">
       {n.vertex === null
-        ? <><b>Name waypoints</b><span className="note">click a vertex on the pose graph</span></>
+        ? <><b>Name Waypoints</b><span className="note">click a vertex on the pose graph</span></>
         : <><b>Name</b><span className="mono">{vFull(n.vertex)}</span>
           <label className="sr" htmlFor="wpNameInput">Waypoint name</label>
           <input id="wpNameInput" autoFocus value={n.value} placeholder="e.g. junction" autoComplete="off"
@@ -289,10 +289,63 @@ export function NameBar() {
   );
 }
 export function startNaming() {
-  S.ui.moveGraph = null;
+  S.ui.moveGraph = null; S.ui.corridor = null;
   S.ui.naming = { vertex: null, value: "", error: "" };
   S.ui.picking = { host: null, field: "name", onPick: (id) => { S.ui.naming = { vertex: id, value: sharedGraph()?.byId.get(id)?.name || "", error: "" }; touch(); } };
   touch();
+}
+
+// ------------------------------------------------------------------ corridor width
+export function startCorridor() {
+  S.ui.moveGraph = null; S.ui.naming = null;
+  S.ui.corridor = { center: null, half: "5", width: "1.0", whole: false, error: "" };
+  S.ui.picking = { host: null, field: "corridor", onPick: (id) => {
+    const c = S.ui.corridor;
+    if (c) { c.center = id; c.whole = false; c.error = ""; touch(); }
+  } };
+  touch();
+}
+
+export function CorridorBar() {
+  const c = S.ui.corridor;
+  if (!c) return null;
+  const done = () => { S.ui.corridor = null; if (S.ui.picking && S.ui.picking.field === "corridor") S.ui.picking = null; touch(); };
+  const ids = corridorIds(c);
+  const snap = corridorType(c.width);
+  const g = sharedGraph();
+  const now = [...new Set(ids.map((id) => corridorHalfWidth(g?.byId.get(id)?.type)))].sort((a, b) => a - b);
+  const set = (patch) => { Object.assign(c, patch, { error: "" }); touch(); };
+  const apply = async () => {
+    if (!snap) { c.error = "Enter a half-width in metres."; touch(); return; }
+    const live = S.hosts.map((h) => S.robots[h]).filter((r) => r.conn === "connected" && r.online && onPrimaryGraph(r));
+    if (!live.length) { c.error = "No robot is connected to set the corridor on."; touch(); return; }
+    // every robot keeps its own copy of the pose graph, so each one gets the change
+    const ok = await Promise.all(live.map((r) => send(r, "command/annotate_route", { ids, type: snap.type })));
+    if (ok.every(Boolean)) toast(`Corridor set to ${snap.width} m each side on ${ids.length} vertices`);
+  };
+  return (
+    <span className="mergebar">
+      <b>Corridor width</b>
+      {c.whole
+        ? <span className="note">whole graph</span>
+        : c.center === null
+          ? <span className="note">click a vertex on the pose graph, or</span>
+          : <span className="stepper">around <span className="mono">{vFull(c.center)}</span>,
+            <label className="sr" htmlFor="cwHalf">Vertices each side</label>
+            <input id="cwHalf" className="mono narrow" value={c.half} inputMode="numeric" onChange={(e) => set({ half: e.target.value })} />
+            each side</span>}
+      <button className={"btn small" + (c.whole ? " on" : "")} aria-pressed={c.whole}
+        title="Set the corridor on every vertex of the pose graph" onClick={() => set({ whole: !c.whole })}>Whole graph</button>
+      <label htmlFor="cwWidth" className="stepper" title="How far the robot may stray from the taught path, to either side">half-width</label>
+      <input id="cwWidth" className="mono narrow" value={c.width} inputMode="decimal" autoComplete="off"
+        onChange={(e) => set({ width: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter" && ids.length) apply(); if (e.key === "Escape") done(); }} />
+      <span className="note">{snap ? (Math.abs(snap.width - parseFloat(c.width)) > 1e-9 ? `m → ${snap.width} m (nearest the navigator supports)` : "m") : "m"}</span>
+      {ids.length > 0 && <span className="note">{ids.length} vertices, now {now.length > 1 ? `${now[0]}–${now[now.length - 1]}` : now[0]} m</span>}
+      <button className="btn small primary" disabled={!ids.length || !snap} onClick={apply}>Apply</button>
+      <button className="btn small" onClick={done}>Done</button>
+      {c.error && <span className="err">{c.error}</span>}
+    </span>
+  );
 }
 
 // ------------------------------------------------------------------ goal rows
@@ -373,7 +426,7 @@ function NewGoal({ r }) {
   // repeat and localize start out picking on the map, unless another map tool is in use
   const pickByDefault = (type) => {
     const field = type === "repeat" ? "waypoints" : type === "localize" ? "vertex" : null;
-    const busy = S.ui.moveGraph || S.ui.naming || (S.ui.picking && S.ui.picking.host !== r.host);
+    const busy = S.ui.moveGraph || S.ui.naming || S.ui.corridor || (S.ui.picking && S.ui.picking.host !== r.host);
     if (field && !busy) startPick(field);
   };
   const addWp = () => { try { set({ wps: [...d.wps, resolveVertex(d.wpInput)], wpInput: "", error: "" }); } catch (e) { set({ error: e.message }); } };

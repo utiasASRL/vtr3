@@ -17,7 +17,7 @@ Vertex ids are sent as plain numbers (run << 32 | minor); they stay exact in
 JavaScript while run ids are below 2**21.
 """
 
-from vtr_navigation_msgs.msg import GoalHandle, MissionCommand, MoveGraph, ServerState, UpdateWaypoint
+from vtr_navigation_msgs.msg import AnnotateRoute, GoalHandle, MissionCommand, MoveGraph, ServerState, UpdateWaypoint
 
 GOAL_TYPES = {
     GoalHandle.IDLE: "idle",
@@ -155,6 +155,25 @@ def update_waypoint_to_ros(data):
     else:
         msg.type = UpdateWaypoint.ADD
         msg.name = str(data.get("name", ""))
+    return msg
+
+
+# corridor types the navigator knows: 0..5 are 0.2, 0.5, 1.0, 1.5, 2.0 and 2.5 m either side
+# of the path, anything else 10 m (vtr_pose_graph Path::terrian_type_corridor_width)
+CORRIDOR_TYPES = range(0, 7)
+
+
+def annotate_route_to_ros(data):
+    """{ids: [vertex ids], type: corridor type} sets the corridor width on those vertices."""
+    t = int(data["type"])
+    if t not in CORRIDOR_TYPES:
+        raise ValueError(f"corridor type {t} is not one of 0..6")
+    ids = [int(i) for i in data.get("ids", [])]
+    if not ids:
+        raise ValueError("no vertices to set the corridor on")
+    msg = AnnotateRoute()
+    msg.type = t
+    msg.ids = ids
     return msg
 
 
