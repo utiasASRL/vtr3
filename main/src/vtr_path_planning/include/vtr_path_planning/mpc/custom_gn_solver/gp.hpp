@@ -28,48 +28,102 @@
 #include <limits>
 #include <vector>
 
-// GP disturbance model g(x,u) for the bicycle, in the style of Ostafew et al. (ICRA 2014):
-//   x_{k+1} = f_nom(x_k, u_k, u_{k-1}) + g(z_k)
+// GP disturbance model for the bicycle, following Ostafew et al. (ICRA 2014) and their
+// implementation (asrl path_tracker_mpc, MpcNominalModel):
+//   x_{k+1} = f_nom(x_k, u_k, u_{k-1}) + dt * R(theta_k) g(a_k)
+// where g is a rate expressed in the robot frame at k.
 
 namespace lbnmpc {
 
-constexpr int kNumFeat = 9;
+constexpr int kNumFeat = 6;
 using Feat = Eigen::Matrix<double, kNumFeat, 1>;
-using Mat39 = Eigen::Matrix<double, 3, kNumFeat>;
+using Mat3F = Eigen::Matrix<double, 3, kNumFeat>;
 
-/// Pose of x relative to the nearest (by Euclidean distance) of the given path
-/// vertices, as the GP pose input is defined in Ostafew et al. (2014, Fig. 4)
-inline State relativeToNearestVertex(const State& x, const std::vector<State>& vertices,
-                                     Mat3* D = nullptr) {
+using Mat23 = Eigen::Matrix<double, 2, 3>;
+
+/// Indices into the GP input vector a_k. Follows extract_disturbance_dependencies() in the
+/// original implementation, without the current commands or the measured yaw rate (see features()).
+enum FeatIdx : int {
+  kDistAlongPath = 0,  // distance along the path (m)
+  kVActKm1 = 1,        // measured speed at x_k
+  kSteerCmdKm1 = 2,    // previous steering command
+  kVCmdKm1 = 3,        // previous speed command
+  kHeadErr = 4,        // heading relative to the path vertex ahead
+  kLatErr = 5,         // lateral offset relative to the path vertex ahead
+};
+
+/// Position of x along the path: distance along the path, heading and lateral error relative to
+/// the first path vertex the robot has not yet passed (computeInterpolatedDesiredPoseNew /
+/// computeDistAlongPath in the original implementation).
+struct PathErrors {
+  double s = 0.0;       // distance along the path
+  double e_head = 0.0;  // heading relative to the vertex ahead
+  double e_lat = 0.0;   // lateral offset in the frame of the vertex ahead
+};
+
+/// vertices / vertex_s: path vertex poses (in the frame x is in) and their distances along the
+/// path, in path order. D (optional) is d[e_head, e_lat]/dx; s is not differentiated, as in the
+/// original. along (optional) is x's along-track offset from that vertex (<= 0 before it) and idx
+/// (optional) its index.
+inline PathErrors pathErrors(const State& x, const std::vector<State>& vertices,
+                             const std::vector<double>& vertex_s, Mat23* D = nullptr,
+                             double* along = nullptr, std::size_t* idx = nullptr) {
+  PathErrors e;
   if (vertices.empty()) {
-    if (D) D->setIdentity();
-    return x;
+    if (D) D->setZero();
+    if (along) *along = 0.0;
+    if (idx) *idx = 0;
+    return e;
   }
-  std::size_t best = 0;
-  double best_d2 = std::numeric_limits<double>::infinity();
-  for (std::size_t i = 0; i < vertices.size(); ++i) {
-    const double d2 = (x.head<2>() - vertices[i].head<2>()).squaredNorm();
-    if (d2 < best_d2) {
-      best_d2 = d2;
-      best = i;
-    }
+  // First vertex the robot has not passed; the last one if it has passed them all
+  std::size_t i = 0;
+  for (; i + 1 < vertices.size(); ++i) {
+    const State& v = vertices[i];
+    if (std::cos(v(2)) * (x(0) - v(0)) + std::sin(v(2)) * (x(1) - v(1)) <= 0.0) break;
   }
-  const State& v = vertices[best];
-  const double c = std::cos(v(2)), s = std::sin(v(2));
-  Mat3 Rt;
-  Rt << c, s, 0, -s, c, 0, 0, 0, 1;
-  if (D) *D = Rt;
-  State rel = Rt * (x - v);
-  rel(2) = wrapAngle(rel(2));
-  return rel;
+  const State& v = vertices[i];
+  const double c = std::cos(v(2)), sn = std::sin(v(2));
+  const double dx = x(0) - v(0), dy = x(1) - v(1);
+  const double a = c * dx + sn * dy;
+  e.s = (i < vertex_s.size() ? vertex_s[i] : 0.0) + a;
+  e.e_head = wrapAngle(x(2) - v(2));
+  e.e_lat = -sn * dx + c * dy;
+  if (D) *D << 0.0, 0.0, 1.0,
+               -sn, c, 0.0;
+  if (along) *along = a;
+  if (idx) *idx = i;
+  return e;
 }
 
-/// z = [x(3), m_p(2), u(2), u_p(2)], where x is the pose relative to the nearest
-/// path vertex, m_p is the measured velocity at x
-/// and u_p the previous input
-inline Feat features(const State& x, const Input& m_p, const Input& u, const Input& u_p) {
+/// Velocity over the step x_p -> x from finite differences of poses, as v_{k-1} is defined in
+/// Ostafew et al. (2014, Sec. V-A). The linear speed is signed by projecting the displacement
+/// onto the heading of x_p, so it stays differentiable and handles reversing.
+/// Dx / Dxp (optional) are the Jacobians with respect to x and x_p.
+inline Input finiteDifferenceVelocity(const State& x_p, const State& x, double dt,
+                                      Mat23* Dx = nullptr, Mat23* Dxp = nullptr) {
+  const double c = std::cos(x_p(2)), s = std::sin(x_p(2));
+  const double dx = x(0) - x_p(0), dy = x(1) - x_p(1);
+  if (Dx) *Dx << c / dt, s / dt, 0.0,
+                 0.0, 0.0, 1.0 / dt;
+  if (Dxp) *Dxp << -c / dt, -s / dt, (-s * dx + c * dy) / dt,
+                   0.0, 0.0, -1.0 / dt;
+  return Input((c * dx + s * dy) / dt, wrapAngle(x(2) - x_p(2)) / dt);
+}
+
+/// a_k = [s, v_act, steer_cmd_km1, v_cmd_km1, e_head, e_lat] (see FeatIdx), where
+/// m_p = (v, omega) is the measured velocity at x and u_p = (v, steer) the previous command.
+/// Deviates from Ostafew et al. (2014, Eq. 4) by leaving out
+///  - the current input u: under a smooth feedback controller u is almost fully determined by
+///    u_p and m_p, so the data cannot identify how g depends on u on its own, and the GP's slope
+///    in u ends up cancelling or inverting the nominal steering response. The immediate effect
+///    of u comes from f.
+///  - the measured yaw rate: the yaw target is close to (measured yaw rate - nominal yaw rate), so
+///    the GP learns to pass it through. That predicts the first step well but halves the steering
+///    response over the horizon, compounds on its own predictions, and feeds yaw-rate noise into
+///    the plan; without it the GP learns the location- and command-dependent disturbance instead.
+inline Feat features(const PathErrors& e, const Input& m_p, const Input& u_p) {
   Feat z;
-  z << x, m_p, u, u_p;
+  z << e.s, m_p(0), u_p(1), u_p(0), e.e_head, e.e_lat;
   return z;
 }
 
@@ -112,8 +166,7 @@ class ScalarGP {
     alpha_ = llt_.solve(y);
   }
 
-  /// Posterior mean mu(z) = k*(z)^T alpha, and optionally d mu / d z.
-  /// For the SE kernel: d k(z, z_i)/dz = -k(z, z_i) * Lambda^-1 (z - z_i).
+  /// Posterior mean mu(z) = k*(z)^T alpha, and optionally d mu / d z
   double mean(const Feat& z, Feat* grad = nullptr) const {
     double mu = 0.0;
     if (grad) grad->setZero();
@@ -127,7 +180,7 @@ class ScalarGP {
   }
 
   /// Posterior variance (not used by the nominal LB-NMPC cost; useful for the
-  /// robust/min-max variants, or for gating how much you trust the GP).
+  /// robust/min-max variants, or for gating how much you trust the GP)
   double variance(const Feat& z) const {
     if (Z_.empty()) return k_.sf2;
     Eigen::VectorXd ks(Z_.size());
@@ -148,16 +201,19 @@ class ScalarGP {
 /// One recorded transition: features and the model residual.
 struct Experience {
   Feat z;
-  Eigen::Vector3d y;  // [d_x, d_y, d_theta] in the same (path) frame as x
+  Eigen::Vector3d y;  // [dx/dt, dy/dt, dtheta/dt] model error rate, in the robot frame at x
 };
 
-/// Residual between a measured transition and the nominal model, matching
-/// constructInputTargetsPairs() in fit_disturbance_gp.py.
-inline Eigen::Vector3d residual(const KinematicBicycle& m, const State& x, const Input& u,
-                                const Input& u_p, const State& x_next) {
+/// Model error rate of a measured transition over dt, in the robot frame at x
+/// (compute_disturbance_from_state in the original), matching constructInputTargetsPairs() in
+/// fit_disturbance_gp.py. The nominal model is integrated over the measured dt.
+inline Eigen::Vector3d residual(KinematicBicycle m, const State& x, const Input& u,
+                                const Input& u_p, const State& x_next, double dt) {
+  m.dt = dt;
   State r = x_next - m.step(x, u, u_p);
   r(2) = wrapAngle(r(2));
-  return r;
+  const double c = std::cos(x(2)), s = std::sin(x(2));
+  return Eigen::Vector3d(c * r(0) + s * r(1), -s * r(0) + c * r(1), r(2)) / dt;
 }
 
 /// Hyperparameters for each output [x, y, yaw]; these are what fit_disturbance_gp.py writes.
@@ -178,8 +234,7 @@ class DisturbanceGP {
   int localSize() const { return gp_[0].size(); }
   const Params& params() const { return p_; }
 
-  /// Refit the GPs on a local set of experiences (selected by the caller, e.g.
-  /// by nearby vertex / velocity bin). An empty set deactivates the GP.
+  /// Refit the GPs on a local set of experiences 
   void fit(const std::vector<Experience>& data) {
     std::vector<Feat> Z;
     Z.reserve(data.size());
@@ -192,8 +247,8 @@ class DisturbanceGP {
     }
   }
 
-  /// Disturbance g(z) and optionally dg/dz (3 x 9).
-  Eigen::Vector3d eval(const Feat& z, Mat39* Dz = nullptr) const {
+  /// Disturbance g(z) and optionally dg/dz (3 x kNumFeat).
+  Eigen::Vector3d eval(const Feat& z, Mat3F* Dz = nullptr) const {
     Eigen::Vector3d g;
     for (int o = 0; o < 3; ++o) {
       Feat gr;

@@ -293,6 +293,9 @@
           racc2: 3.5
       dist_model:
         csv_path: "/home/indro/ASRL/vtr3/models/disturbance_ds.csv"
+        # Larger GP training set than the original's Husky settings (3 / 0.3), which left ~10 points
+        max_experiences_per_bin: 10
+        min_experience_spacing: 0.1
 
       # Error predictor (set mode > 0 and model_path to enable)
       error_predictor:

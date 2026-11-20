@@ -47,6 +47,7 @@ struct MpcParams {
 struct Horizon {
   std::vector<State> x;
   std::vector<State> vertices;
+  std::vector<double> vertex_s;  // distance along the path of each vertex
   std::vector<double> w;
   std::vector<Input> u_lb;
   std::vector<Input> u_ub;
@@ -66,22 +67,36 @@ class GaussNewtonMpc {
 
   const MpcParams& params() const { return p_; }
 
-  /// Learned prediction model x+ = f_nom(x,u,u_p) + g(x_rel,m_p,u,u_p) and its Jacobians
+  /// Learned prediction model x+ = f_nom(x,u,u_p) + dt R(theta) g(a) and its Jacobians, with g
+  /// the model error rate in the robot frame (f_x_linearizedUncertainty in the original).
+  /// As in the original, no derivatives are taken through the distance along the path or the
+  /// speed inputs; g depends on neither u nor the measured yaw rate, so d x+ / d u is the nominal
+  /// model's and d x+ / d m_p is zero (see features()).
   State predict(const State& x, const Input& u, const Input& u_p, const Input& m_p,
-                const std::vector<State>& vertices, Mat3* A = nullptr, Mat32* B = nullptr,
-                Mat32* Bp = nullptr, Mat32* Bm = nullptr) const {
+                const std::vector<State>& vertices, const std::vector<double>& vertex_s,
+                Mat3* A = nullptr, Mat32* B = nullptr, Mat32* Bp = nullptr,
+                Mat32* Bm = nullptr) const {
     State xn = m_.step(x, u, u_p, A, B, Bp);
     if (Bm) Bm->setZero();
     if (gp_ && gp_->active()) {
-      const bool jac = A || B || Bp || Bm;
-      Mat3 Dv;
-      const State x_rel = relativeToNearestVertex(x, vertices, jac ? &Dv : nullptr);
-      Mat39 Dz;
-      xn += gp_->eval(features(x_rel, m_p, u, u_p), jac ? &Dz : nullptr);
-      if (A) *A += Dz.leftCols<3>() * Dv;
-      if (Bm) *Bm = Dz.middleCols<2>(3);
-      if (B) *B += Dz.middleCols<2>(5);
-      if (Bp) *Bp += Dz.rightCols<2>();
+      const bool jac = A || Bp || Bm;
+      Mat23 De;
+      const PathErrors e = pathErrors(x, vertices, vertex_s, &De);
+      Mat3F Dz;
+      const Eigen::Vector3d g = gp_->eval(features(e, m_p, u_p), jac ? &Dz : nullptr);
+      const double c = std::cos(x(2)), s = std::sin(x(2));
+      Mat3 R;
+      R << c, -s, 0, s, c, 0, 0, 0, 1;
+      xn += m_.dt * R * g;
+      if (A) {
+        Mat3 dRg = Mat3::Zero();  // d(R g)/d theta
+        dRg(0, 2) = -s * g(0) - c * g(1);
+        dRg(1, 2) = c * g(0) - s * g(1);
+        Eigen::Matrix<double, 3, 2> Dzerr;
+        Dzerr << Dz.col(kHeadErr), Dz.col(kLatErr);
+        *A += m_.dt * (dRg + R * Dzerr * De);
+      }
+      if (Bp) Bp->col(1) += m_.dt * R * Dz.col(kSteerCmdKm1);
     }
     return xn;
   }
@@ -99,30 +114,33 @@ class GaussNewtonMpc {
     if (J) J->setZero(7 * N, 2 * N);
     std::vector<State> X(N + 1);
     X[0] = x0;
-    Eigen::MatrixXd dX = Eigen::MatrixXd::Zero(3, 2 * N);  // d x_k / d U
+    Eigen::MatrixXd dX = Eigen::MatrixXd::Zero(3, 2 * N);      // d x_k / d U
+    Eigen::MatrixXd dX_prev = Eigen::MatrixXd::Zero(3, 2 * N); // d x_{k-1} / d U
 
     for (int k = 0; k < N; ++k) {
       const Input uk = U.segment<2>(2 * k);
       const Input up = (k == 0) ? u_prev : Input(U.segment<2>(2 * k - 2));
 
-      // Measured velocity at x_k: known at k = 0, otherwise the response to u_{k-1}
+      // Velocity at x_k: measured at k = 0, otherwise the finite difference of the predicted
+      // poses (Ostafew et al. 2014, Sec. V-A), so it follows the learned model, not the nominal one
       Input mk = m0;
-      Mat2 Mu, Mp;  // d m_k / d u_{k-1}, d m_k / d u_{k-2}
+      Mat23 Mx, Mxp;  // d m_k / d x_k, d m_k / d x_{k-1}
       if (k > 0) {
-        const Input upp = (k == 1) ? u_prev : Input(U.segment<2>(2 * k - 4));
-        mk = m_.measured(up, upp, J ? &Mu : nullptr, J ? &Mp : nullptr);
+        mk = finiteDifferenceVelocity(X[k - 1], X[k], m_.dt, J ? &Mx : nullptr, J ? &Mxp : nullptr);
       }
 
       Mat3 A;
       Mat32 B, Bp, Bm;
-      X[k + 1] = predict(X[k], uk, up, mk, ref.vertices, J ? &A : nullptr, J ? &B : nullptr,
+      X[k + 1] = predict(X[k], uk, up, mk, ref.vertices, ref.vertex_s, J ? &A : nullptr, J ? &B : nullptr,
                          J ? &Bp : nullptr, J ? &Bm : nullptr);
       if (J) {
-        // dx_{k+1}/dU = A_k dx_k/dU + B_k e_k + (Bp_k + Bm_k Mu_k) e_{k-1} + Bm_k Mp_k e_{k-2}
-        dX.leftCols(2 * k) = A * dX.leftCols(2 * k);
-        dX.middleCols<2>(2 * k) = B;
-        if (k > 0) dX.middleCols<2>(2 * k - 2) += Bp + Bm * Mu;
-        if (k > 1) dX.middleCols<2>(2 * k - 4) += Bm * Mp;
+        // dx_{k+1}/dU = A_k dx_k/dU + Bm_k (Mx_k dx_k/dU + Mxp_k dx_{k-1}/dU) + B_k e_k + Bp_k e_{k-1}
+        Eigen::MatrixXd dX_next = A * dX;
+        if (k > 0) dX_next += Bm * (Mx * dX + Mxp * dX_prev);
+        dX_next.middleCols<2>(2 * k) += B;
+        if (k > 0) dX_next.middleCols<2>(2 * k - 2) += Bp;
+        dX_prev = dX;
+        dX = dX_next;
       }
 
       // Tracking error expressed in the reference path frame to match the Casadi implementation

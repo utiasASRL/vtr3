@@ -24,6 +24,8 @@
 #include <vtr_path_planning/cbit/utils.hpp>
 #include <yaml-cpp/yaml.h>
 
+#include <chrono>
+
 namespace{
   lbnmpc::State toState(const std::array<double, 3>& arr){
     return lbnmpc::State(arr[0], arr[1], arr[2]);
@@ -33,6 +35,27 @@ namespace{
   }
   lbnmpc::Input toInput(const casadi::DM& dm){
     return lbnmpc::Input(dm(0).scalar(), dm(1).scalar());
+  }
+
+  // CSV columns; x_k / x_k_p1 are relative to the path vertex ahead of x_k (vertex_id)
+  const std::string kCsvHeader =
+      "trial_id,vertex_id,s_k,dt,"
+      "v_k_m1[0],v_k_m1[1],"
+      "x_k[0],x_k[1],x_k[2],"
+      "u_k[0],u_k[1],"
+      "u_k_m1[0],u_k_m1[1],"
+      "x_k_p1[0],x_k_p1[1],x_k_p1[2]";
+
+  // GP inputs in lbnmpc::FeatIdx order, as CSV columns; must match GP_INPUTS in fit_disturbance_gp.py
+  const std::vector<std::string> kGpInputs = {
+      "s_k", "v_k_m1[0]", "u_k_m1[1]", "u_k_m1[0]", "x_k[2]", "x_k[1]"};
+
+  // Commanded speed tiers used to rank recalled experiences (getGpDataFromExperimentExperience)
+  constexpr std::array<double, 8> kSpeedTiers = {0.05, 0.1, 0.18, 0.3, 0.5, 0.6, 0.7, 1.5};
+
+  double wallTime() {
+    return std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
   }
 }
 
@@ -44,10 +67,10 @@ auto BicycleMPCDisturbanceModelPathTracker::Config::loadConfig(BicycleMPCDisturb
                            const std::string& prefix)->void{
   config->csv_path = node->declare_parameter<std::string>(prefix + ".dist_model.csv_path", config->csv_path);
   config->gp_hyperparam_path = node->declare_parameter<std::string>(prefix + ".dist_model.gp_hyperparam_path", config->gp_hyperparam_path);
-  config->bin_resolution = node->declare_parameter<double>(prefix + ".dist_model.bin_resolution", config->bin_resolution);
-  config->bin_size = node->declare_parameter<int>(prefix + ".dist_model.bin_size", config->bin_size);
-  config->vertex_range = node->declare_parameter<int>(prefix + ".dist_model.vertex_range", config->vertex_range);
-  config->velocity_bin_range = node->declare_parameter<int>(prefix + ".dist_model.velocity_bin_range", config->velocity_bin_range);
+  config->max_experiences_per_bin = node->declare_parameter<int>(prefix + ".dist_model.max_experiences_per_bin", config->max_experiences_per_bin);
+  config->bin_speed_tolerance = node->declare_parameter<double>(prefix + ".dist_model.bin_speed_tolerance", config->bin_speed_tolerance);
+  config->min_experience_age = node->declare_parameter<double>(prefix + ".dist_model.min_experience_age", config->min_experience_age);
+  config->min_experience_spacing = node->declare_parameter<double>(prefix + ".dist_model.min_experience_spacing", config->min_experience_spacing);
   config->n_gp_inputs = node->declare_parameter<int>(prefix + ".dist_model.n_gp_inputs", config->n_gp_inputs);
   config->dt = node->declare_parameter<double>(prefix + ".dist_model.dt", config->dt);
   config->alpha_v = node->declare_parameter<double>(prefix + ".dist_model.alpha_v", config->alpha_v);
@@ -65,10 +88,10 @@ auto BicycleMPCDisturbanceModelPathTracker::Config::fromROS(const rclcpp::Node::
   CLOG(INFO, "cbit.control") << "Loaded BicycleMPCDisturbanceModelPathTracker config from ROS parameters";
   CLOG(INFO, "cbit.control") << "CSV path: " << config->csv_path;
   CLOG(INFO, "cbit.control") << "GP hyperparam path: " << config->gp_hyperparam_path;
-  CLOG(INFO, "cbit.control") << "Bin resolution: " << config->bin_resolution;
-  CLOG(INFO, "cbit.control") << "Bin size: " << config->bin_size;
-  CLOG(INFO, "cbit.control") << "Vertex range: " << config->vertex_range;
-  CLOG(INFO, "cbit.control") << "Velocity bin range: " << config->velocity_bin_range;
+  CLOG(INFO, "cbit.control") << "Max experiences per bin: " << config->max_experiences_per_bin
+                             << ", bin speed tolerance: " << config->bin_speed_tolerance;
+  CLOG(INFO, "cbit.control") << "Min experience age: " << config->min_experience_age
+                             << " s, min experience spacing: " << config->min_experience_spacing;
   CLOG(INFO, "cbit.control") << "Number of GP inputs: " << config->n_gp_inputs;
   CLOG(INFO, "cbit.control") << "Nominal model dt: " << config->dt
                              << ", alpha_v: " << config->alpha_v
@@ -96,12 +119,14 @@ BicycleMPCDisturbanceModelPathTracker::BicycleMPCDisturbanceModelPathTracker(con
     if (!std::getline(file, line)){
       CLOG(INFO, "cbit.control") << "CSV file is empty, writing header";
       csv_writer_.open(config->csv_path, std::ios::app);
-      csv_writer_ << "trial_id,vertex_id,"
-            << "v_k_m1[0],v_k_m1[1],"
-            << "x_k[0],x_k[1],x_k[2],"
-            << "u_k[0],u_k[1],"
-            << "u_k_m1[0],u_k_m1[1],"
-            << "x_k_p1[0],x_k_p1[1],x_k_p1[2]\n";
+      csv_writer_ << kCsvHeader << "\n";
+    }
+    else if (line != kCsvHeader){
+      // An older logging format: its poses / velocities mean something else, so neither
+      // load it nor append to it
+      CLOG(WARNING, "cbit.control")
+          << "CSV " << config->csv_path << " has a different header (older format); "
+          << "not loading or logging disturbance samples. Move it aside to start a new one.";
     }
     else{
       CLOG(INFO, "cbit.control") << "CSV file already has header, not writing header";
@@ -128,8 +153,19 @@ bool BicycleMPCDisturbanceModelPathTracker::loadGPHyperparams(const std::string&
     return false;
   }
 
-  // Written by scripts/fit_disturbance_gp.py, one entry per output dimension
+  // Written by scripts/fit_disturbance_gp.py, one entry per output dimension, plus the inputs
+  // the length scales refer to
   static const std::array<std::string, 3> kDimKeys = {"x", "y", "yaw"};
+  try {
+    if (!root["inputs"] || root["inputs"].as<std::vector<std::string>>() != kGpInputs) {
+      CLOG(WARNING, "cbit.control")
+          << "GP hyperparameter file was fit on different inputs; refit with fit_disturbance_gp.py";
+      return false;
+    }
+  } catch (const YAML::Exception& e) {
+    CLOG(WARNING, "cbit.control") << "Malformed inputs in GP hyperparameter file: " << e.what();
+    return false;
+  }
 
   lbnmpc::DisturbanceGP::Params params;
   for (size_t dim = 0; dim < kDimKeys.size(); ++dim) {
@@ -164,9 +200,12 @@ bool BicycleMPCDisturbanceModelPathTracker::loadGPHyperparams(const std::string&
 
 
 void BicycleMPCDisturbanceModelPathTracker::writeDisturbanceSample(const DisturbanceSample& sample) {
+  if (!csv_writer_.is_open()) return;
   // Write the disturbance sample to the CSV file
   csv_writer_ << sample.trial_id << ","
               << sample.vertex_id << ","
+              << sample.s_k << ","
+              << sample.dt << ","
               << sample.v_k_m1[0] << ","
               << sample.v_k_m1[1] << ","
               << sample.x_k[0] << ","
@@ -181,8 +220,6 @@ void BicycleMPCDisturbanceModelPathTracker::writeDisturbanceSample(const Disturb
               << sample.x_k_p1[2]
               << "\n";
 }
-
-
 
 void BicycleMPCDisturbanceModelPathTracker::loadDisturbanceSamples() {
   std::ifstream file(config_->csv_path);
@@ -215,19 +252,14 @@ void BicycleMPCDisturbanceModelPathTracker::loadDisturbanceSamples() {
 
     disturbance_samples_.push_back(sample);
 
-    // Populate bins with FIFO eviction, binned by commanded speed (Ostafew, 2014)
-    BinKey key{sample.vertex_id, velocityBin(sample.u_k[0])};
-    auto& bin = bins_[key];
-    bin.push_back(sample);
-    if (static_cast<int>(bin.size()) > config_->bin_size) {
-      bin.pop_front();
-    }
-
     max_trial_id = std::max(max_trial_id, sample.trial_id);
     ++loaded_count;
   }
 
   trial_id_ = max_trial_id + 1;  // continue from the next fresh trial id
+
+  // Bin after trial_id_ is known, so no loaded sample counts as part of the current trial
+  for (const auto& sample : disturbance_samples_) binDisturbanceSample(sample);
 
   CLOG(INFO, "cbit.control")
       << "Loaded " << loaded_count << " disturbance samples from "
@@ -246,7 +278,7 @@ DisturbanceSample BicycleMPCDisturbanceModelPathTracker::parseDisturbanceSample(
     vals.push_back(std::stod(field));
   }
 
-  constexpr size_t kExpectedFields = 14;  // matches the fixed header above
+  constexpr size_t kExpectedFields = 16;  // matches kCsvHeader
   if (vals.size() != kExpectedFields) {
     throw std::runtime_error(
         "expected " + std::to_string(kExpectedFields) +
@@ -257,6 +289,8 @@ DisturbanceSample BicycleMPCDisturbanceModelPathTracker::parseDisturbanceSample(
   size_t i = 0;
   sample.trial_id  = static_cast<int>(vals[i++]);
   sample.vertex_id = static_cast<int>(vals[i++]);
+  sample.s_k       = vals[i++];
+  sample.dt        = vals[i++];
   sample.v_k_m1    = {vals[i], vals[i+1]}; i += 2;
   sample.x_k       = {vals[i], vals[i+1], vals[i+2]}; i += 3;
   sample.u_k       = {vals[i], vals[i+1]}; i += 2;
@@ -266,45 +300,97 @@ DisturbanceSample BicycleMPCDisturbanceModelPathTracker::parseDisturbanceSample(
   return sample;
 }
 
-std::vector<lbnmpc::Experience> BicycleMPCDisturbanceModelPathTracker::selectLocalExperiences(double v_ref) const {
-  std::vector<lbnmpc::Experience> data;
-  const int v_bin = velocityBin(v_ref);
+void BicycleMPCDisturbanceModelPathTracker::binDisturbanceSample(const DisturbanceSample& sample_in) {
+  DisturbanceSample sample = sample_in;
+  sample.seq = next_seq_++;
+  auto& list = bins_[sample.vertex_id];
 
-  // Vertices the horizon reaches, padded by vertex_range, ordered outward from the
-  // current vertex (ahead before behind)
-  const int first = std::max(0, std::min(horizon_sid_first_, sid_) - config_->vertex_range);
-  const int last = std::max(horizon_sid_last_, sid_) + config_->vertex_range;
-  std::vector<int> vertex_ids;
-  for (int d = 0; sid_ + d <= last || sid_ - d >= first; ++d) {
-    if (sid_ + d <= last) vertex_ids.push_back(sid_ + d);
-    if (d > 0 && sid_ - d >= first) vertex_ids.push_back(sid_ - d);
+  // Experiences at this vertex with a similar commanded speed share a bin
+  int num_entries = 0;
+  int oldest = -1;
+  int current_trial = -1;  // the current trial's entry furthest from the vertex, if replaceable
+  double current_trial_ex = std::abs(sample.x_k[0]);
+  bool found_current_trial = false;
+  for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+    if (std::abs(list[i].u_k[0] - sample.u_k[0]) >= config_->bin_speed_tolerance) continue;
+    ++num_entries;
+    if (oldest < 0 || list[i].seq < list[oldest].seq) oldest = i;
+    // Only experiences from the trial being driven now count as the current trial; when loading
+    // earlier trials from disk, a full bin replaces its oldest experience
+    if (sample.trial_id == trial_id_ && list[i].trial_id == trial_id_) {
+      found_current_trial = true;
+      // Keep the current trial's experience recorded closest to the vertex
+      if (std::abs(list[i].x_k[0]) > current_trial_ex) {
+        current_trial = i;
+        current_trial_ex = std::abs(list[i].x_k[0]);
+      }
+    }
   }
 
-  // Speed bin for the remaining values
-  for (int db = 0; db <= config_->velocity_bin_range; ++db) {
-    for (const int bin_id : {v_bin + db, v_bin - db}) {
-      for (const int vertex_id : vertex_ids) {
-        const auto it = bins_.find(BinKey{vertex_id, bin_id});
-        if (it == bins_.end()) continue;
-        for (auto s = it->second.rbegin(); s != it->second.rend(); ++s) {
-          if (static_cast<int>(data.size()) >= config_->n_gp_inputs) return data;
-          const auto x_k = toState(s->x_k);
-          const auto u_k = toInput(s->u_k);
-          const auto u_k_m1 = toInput(s->u_k_m1);
-          data.push_back({lbnmpc::features(x_k, toInput(s->v_k_m1), u_k, u_k_m1),
-                          lbnmpc::residual(model_, x_k, u_k, u_k_m1, toState(s->x_k_p1))});
+  if (num_entries < config_->max_experiences_per_bin) {
+    list.push_back(sample);
+  } else if (found_current_trial) {
+    if (current_trial >= 0) list[current_trial] = sample;
+  } else {
+    list[oldest] = sample;
+  }
+}
+
+double BicycleMPCDisturbanceModelPathTracker::pathDistance(int sid) const {
+  return (sid >= 0 && sid < static_cast<int>(path_s_.size())) ? path_s_[sid] : 0.0;
+}
+
+std::vector<lbnmpc::Experience> BicycleMPCDisturbanceModelPathTracker::selectLocalExperiences(double v_ref) const {
+  // Candidates from the vertices the horizon reaches, ranked by how close their commanded speed
+  // is to v_ref; experiences recorded in the last min_experience_age seconds are left out
+  std::array<std::vector<const DisturbanceSample*>, kSpeedTiers.size()> by_tier;
+  const double now = wallTime();
+  for (int vid = horizon_sid_first_; vid <= horizon_sid_last_; ++vid) {
+    const auto it = bins_.find(vid);
+    if (it == bins_.end()) continue;
+    for (const auto& sample : it->second) {
+      if (sample.store_time >= 0.0 && now - sample.store_time <= config_->min_experience_age) continue;
+      const double dv = std::abs(sample.u_k[0] - v_ref);
+      for (size_t t = 0; t < kSpeedTiers.size(); ++t) {
+        if (dv < kSpeedTiers[t]) {
+          by_tier[t].push_back(&sample);
+          break;
         }
       }
-      if (db == 0) break;
+    }
+  }
+
+  // Fill the training set from the closest tier outward, skipping experiences too close in
+  // commanded speed and distance along the path to one already chosen
+  std::vector<lbnmpc::Experience> data;
+  std::vector<std::pair<double, double>> chosen;  // (v_cmd, s)
+  for (const auto& tier : by_tier) {
+    for (const auto* sample : tier) {
+      if (static_cast<int>(data.size()) >= config_->n_gp_inputs) return data;
+      // Distance along the path is taken from the current path, as experiences are recalled by vertex
+      const double s = pathDistance(sample->vertex_id) + sample->x_k[0];
+      bool too_close = false;
+      for (const auto& [v_c, s_c] : chosen) {
+        if (std::abs(v_c - sample->u_k[0]) + std::abs(s_c - s) < config_->min_experience_spacing) {
+          too_close = true;
+          break;
+        }
+      }
+      if (too_close) continue;
+      chosen.emplace_back(sample->u_k[0], s);
+
+      const auto x_k = toState(sample->x_k);
+      const auto u_k = toInput(sample->u_k);
+      const auto u_k_m1 = toInput(sample->u_k_m1);
+      lbnmpc::PathErrors e;
+      e.s = s;
+      e.e_head = sample->x_k[2];
+      e.e_lat = sample->x_k[1];
+      data.push_back({lbnmpc::features(e, toInput(sample->v_k_m1), u_k_m1),
+                      lbnmpc::residual(model_, x_k, u_k, u_k_m1, toState(sample->x_k_p1), sample->dt)});
     }
   }
   return data;
-}
-
-int BicycleMPCDisturbanceModelPathTracker::velocityBin(double v_cmd) const {
-  // Calculate the bin index for the given commanded velocity
-  int bin_index = static_cast<int>(std::floor(v_cmd / config_->bin_resolution));
-  return bin_index;
 }
 
 void BicycleMPCDisturbanceModelPathTracker::loadMPCConfig(
@@ -357,16 +443,22 @@ void BicycleMPCDisturbanceModelPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
   BicycleMPCPathTracker::loadMPCPath(mpcConfig, T_w_p, T_p_r_extp, state_p, robot_state, t);
   auto& chain = robot_state.chain.ptr();
 
-  const auto [stamp, w_p_r_in_r, T_p_r, tmp, T_w_v_odo, T_r_v_odo, curr_sid] =
+  const auto [stamp, w_p_r_in_r, T_p_r, T_w_p_chain, T_w_v_odo, T_r_v_odo, curr_sid] =
       getChainInfo(*chain);
-  
-  // We have not yet recorded any of the new info, so x is x_{k+1} - as such, we record a sample and progress one step
-  recordDisturbanceSample(T_w_p, T_p_r_extp, w_p_r_in_r);
 
   horizon_vertices_.clear();
+  horizon_vertex_s_.clear();
   const double reach = config_->max_lin_vel * mpcConfig->DT * mpcConfig->N + 1.0;
   const auto T_p_w = T_w_p.inverse();
   auto lock = chain->guard();
+
+  // Distance along the path of every vertex, a GP input
+  path_s_.resize(chain->size());
+  for (unsigned i = 0; i < chain->size(); ++i) path_s_[i] = chain->dist(i);
+
+  // We have not yet recorded any of the new info, so x is x_{k+1} - as such, we record a sample and progress one step
+  recordDisturbanceSample(*chain, T_w_p_chain, T_p_r, stamp, w_p_r_in_r, curr_sid);
+
   const unsigned first = curr_sid > 0 ? curr_sid - 1 : 0;
   horizon_sid_first_ = static_cast<int>(first);
   horizon_sid_last_ = static_cast<int>(curr_sid);
@@ -374,56 +466,112 @@ void BicycleMPCDisturbanceModelPathTracker::loadMPCPath(CasadiMPC::Config::Ptr m
     const auto v = tf_to_global(T_p_w * chain->pose(i));
     if (i > curr_sid && std::hypot(v[0], v[1]) > reach) break;
     horizon_vertices_.emplace_back(v[0], v[1], v[2]);
+    horizon_vertex_s_.push_back(path_s_[i]);
     horizon_sid_last_ = static_cast<int>(i);
   }
 
   sid_ = curr_sid;
 }
 
-void BicycleMPCDisturbanceModelPathTracker::recordDisturbanceSample(const lgmath::se3::Transformation& T_w_p,
+void BicycleMPCDisturbanceModelPathTracker::anchorDisturbanceSample(const tactic::LocalizationChain& chain,
+                                                                    const lgmath::se3::Transformation& T_w_p,
                                                                     const lgmath::se3::Transformation& T_p_r,
-                                                                    const Eigen::Matrix<double, 6, 1>& w_p_r_in_r){
-  // Signed forward speed and yaw rate (w_p_r_in_r is the negated body twist)
-  std::array<double, 2> v_k = {-w_p_r_in_r(0), -w_p_r_in_r(5)};
-  // Current pose in the current trunk frame
-  const auto x_curr = tf_to_global(T_p_r);
+                                                                    const tactic::Timestamp stamp,
+                                                                    const unsigned curr_sid) {
+  // Path vertices around the trunk, in the same trunk-frame (x, y, yaw) form the solver uses
+  const auto T_p_w = T_w_p.inverse();
+  const unsigned first = curr_sid > 0 ? curr_sid - 1 : 0;
+  const unsigned last = std::min<unsigned>(curr_sid + 3, chain.size());
+  std::vector<lbnmpc::State> vertices;
+  std::vector<double> vertex_s;
+  for (unsigned i = first; i < last; ++i) {
+    const auto v = tf_to_global(T_p_w * chain.pose(i));
+    vertices.emplace_back(v[0], v[1], v[2]);
+    vertex_s.push_back(chain.dist(i));
+  }
+  if (vertices.empty()) {
+    have_prev_sample_ = false;
+    return;
+  }
+  const auto x = tf_to_global(T_p_r);
+  double along = 0.0;
+  std::size_t ahead = 0;
+  const auto e = lbnmpc::pathErrors(lbnmpc::State(x[0], x[1], x[2]), vertices, vertex_s,
+                                    nullptr, &along, &ahead);
 
-  // Without a previous step there is no x_k (or frame) to pair this pose with
+  x_k_ = {along, e.e_lat, e.e_head};
+  s_k_ = e.s;
+  vertex_k_ = static_cast<int>(first + ahead);
+  T_w_v_k_ = chain.pose(vertex_k_);
+  stamp_k_ = stamp;
+  have_prev_sample_ = true;
+}
+
+void BicycleMPCDisturbanceModelPathTracker::recordDisturbanceSample(const tactic::LocalizationChain& chain,
+                                                                    const lgmath::se3::Transformation& T_w_p,
+                                                                    const lgmath::se3::Transformation& T_p_r,
+                                                                    const tactic::Timestamp stamp,
+                                                                    const Eigen::Matrix<double, 6, 1>& w_p_r_in_r,
+                                                                    const unsigned curr_sid) {
+  // Signed forward speed and yaw rate at this pose (w_p_r_in_r is the negated body twist).
+  // Used for v_{k-1} instead of the paper's finite difference of poses (Ostafew et al. 2014,
+  // Sec. V-A): differencing 10 Hz lidar poses is several times noisier, and the GP's dependence
+  // on v_{k-1} turned that noise into steering chatter. Predicted steps still use finite
+  // differences of the (noise-free) predicted poses, see GaussNewtonMpc::evaluate.
+  const std::array<double, 2> v_chain = {-w_p_r_in_r(0), -w_p_r_in_r(5)};
+
+  // Without a previous step there is no x_k (or vertex) to pair this pose with
   if (!have_prev_sample_) {
-    v_k_m1_ = v_k;
-    x_k_ = {x_curr[0], x_curr[1], x_curr[2]};
-    T_w_p_k_ = T_w_p;
-    have_prev_sample_ = true;
+    anchorDisturbanceSample(chain, T_w_p, T_p_r, stamp, curr_sid);
+    v_k_m1_ = v_chain;
     return;
   }
 
-  // Express x_{k+1} in the trunk frame x_k was recorded in
-  const auto tmp = tf_to_global(T_w_p_k_.inverse() * T_w_p * T_p_r);
-  std::array<double, 3> x_k_p1 = {tmp[0], tmp[1], tmp[2]};
+  // No new localization since the last tick: a new command is about to be issued against a
+  // stale x_k, so this window no longer matches f(x_k, u_k). Restart on the next estimate.
+  if (stamp == stamp_k_) {
+    have_prev_sample_ = false;
+    return;
+  }
+
+  // The target uses the measured dt, but a much longer gap spans several commands that the sample
+  // can't represent, so only keep transitions close to one control period
+  const double dt_meas = static_cast<double>(stamp - stamp_k_) * 1e-9;
+  if (std::abs(dt_meas - config_->dt) > 0.5 * config_->dt) {
+    CLOG(DEBUG, "cbit.control") << "Skipping disturbance sample spanning " << dt_meas
+                                << " s (model dt " << config_->dt << " s)";
+    anchorDisturbanceSample(chain, T_w_p, T_p_r, stamp, curr_sid);
+    v_k_m1_ = v_chain;
+    return;
+  }
+
+  // Express x_{k+1} relative to the vertex ahead of x_k, as x_k is
+  const auto T_p_w = T_w_p.inverse();
+  const auto v = tf_to_global(T_p_w * T_w_v_k_);
+  const auto x = tf_to_global(T_p_r);
+  double along = 0.0;
+  const auto e = lbnmpc::pathErrors(lbnmpc::State(x[0], x[1], x[2]),
+                                    {lbnmpc::State(v[0], v[1], v[2])}, {0.0}, nullptr, &along);
   // Construct sample from cached values
   DisturbanceSample sample;
+  sample.s_k = s_k_;
+  sample.dt = dt_meas;
   sample.v_k_m1 = v_k_m1_;
   sample.u_k = u_k_;
   sample.u_k_m1 = u_k_m1_;
   sample.x_k = x_k_;
-  sample.x_k_p1 = x_k_p1;
-  sample.vertex_id = sid_;
+  sample.x_k_p1 = {along, e.e_lat, e.e_head};
+  sample.vertex_id = vertex_k_;
   sample.trial_id = trial_id_;
+  sample.store_time = wallTime();
+
   disturbance_samples_.push_back(sample);
   // Move window
-  v_k_m1_ = v_k;
-  x_k_ = {x_curr[0], x_curr[1], x_curr[2]};
-  T_w_p_k_ = T_w_p;
-  // Control inputs are handled in that loop
+  anchorDisturbanceSample(chain, T_w_p, T_p_r, stamp, curr_sid);
+  v_k_m1_ = v_chain;
   // Append to CSV
   writeDisturbanceSample(sample);
-  // Write to bin by commanded speed - pop FIFO if bin is at capacity
-  BinKey key{sample.vertex_id, velocityBin(sample.u_k[0])};
-  auto& bin = bins_[key];
-  bin.push_back(sample);
-  if (static_cast<int>(bin.size()) > config_->bin_size) {
-    bin.pop_front();
-  }
+  binDisturbanceSample(sample);
 }
 
 std::map<std::string, casadi::DM> BicycleMPCDisturbanceModelPathTracker::callSolver(CasadiMPC::Config::Ptr config) {
@@ -453,6 +601,7 @@ std::map<std::string, casadi::DM> BicycleMPCDisturbanceModelPathTracker::callSol
     ref.w.push_back(mpc_config.cost_weights.at(k).scalar());
   }
   ref.vertices = horizon_vertices_;
+  ref.vertex_s = horizon_vertex_s_;
   ref.u_lb.assign(N, params.u_min);
   ref.u_ub.assign(N, params.u_max);
   if (mpc_config.eop_index >= 0 && !mpc_config.recovery) {
