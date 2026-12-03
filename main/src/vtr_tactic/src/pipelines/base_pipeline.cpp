@@ -32,7 +32,7 @@ OutputCache::Ptr BasePipeline::createOutputCache() const {
 void BasePipeline::initialize(const OutputCache::Ptr &output,
                               const Graph::Ptr &graph) {
   CLOG(DEBUG, "tactic.pipeline")
-      << "\033[1;31mInitializing pipeline: " << name() << "\033[0m";
+      << "Initializing pipeline: " << name();
   common::timing::Stopwatch timer;
   initialize_(output, graph);
   CLOG(DEBUG, "tactic.pipeline") << "Finished initializing pipeline: " << name()
@@ -44,7 +44,7 @@ void BasePipeline::preprocess(const QueryCache::Ptr &qdata,
                               const Graph::Ptr &graph,
                               const std::shared_ptr<TaskExecutor> &executor) {
   CLOG(DEBUG, "tactic.pipeline")
-      << "\033[1;31mStart preprocessing: " << name() << "\033[0m";
+      << "Start preprocessing: " << name();
   common::timing::Stopwatch timer;
   qdata->preproc_time.emplace(ema_preproc_runtime_);
   preprocess_(qdata, output, graph, executor);
@@ -58,7 +58,7 @@ void BasePipeline::runOdometry(const QueryCache::Ptr &qdata,
                                const Graph::Ptr &graph,
                                const std::shared_ptr<TaskExecutor> &executor) {
   CLOG(DEBUG, "tactic.pipeline")
-      << "\033[1;31mStart running odometry: " << name() << "\033[0m";
+      << "Start running odometry: " << name();
   common::timing::Stopwatch timer;
   qdata->odo_time.emplace(ema_odo_runtime_);
   runOdometry_(qdata, output, graph, executor);
@@ -71,7 +71,7 @@ void BasePipeline::runLocalization(
     const QueryCache::Ptr &qdata, const OutputCache::Ptr &output,
     const Graph::Ptr &graph, const std::shared_ptr<TaskExecutor> &executor) {
   CLOG(DEBUG, "tactic.pipeline")
-      << "\033[1;31mStart running localization: " << name() << "\033[0m";
+      << "Start running localization: " << name();
   common::timing::Stopwatch timer;
   qdata->loc_time.emplace(ema_loc_runtime_);
   runLocalization_(qdata, output, graph, executor);
@@ -84,7 +84,7 @@ void BasePipeline::onVertexCreation(
     const QueryCache::Ptr &qdata, const OutputCache::Ptr &output,
     const Graph::Ptr &graph, const std::shared_ptr<TaskExecutor> &executor) {
   CLOG(DEBUG, "tactic.pipeline")
-      << "\033[1;31mStart processing vertex: " << name() << "\033[0m";
+      << "Start processing vertex: " << name();
   common::timing::Stopwatch timer;
   onVertexCreation_(qdata, output, graph, executor);
   CLOG(DEBUG, "tactic.pipeline")

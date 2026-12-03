@@ -27,19 +27,18 @@ BaseModule::BaseModule(const std::shared_ptr<ModuleFactory> &module_factory,
 
 BaseModule::~BaseModule() {
   CLOG(DEBUG, "tactic.module")
-      << "\033[1;31mSummarizing module: " << name()
+      << "Summarizing module: " << name()
       << ", count: " << count_.load() << ", time: " << timer_
       << ", time(ms)/count: "
       << (count_.load() > 0 ? (double)timer_.count() / (double)count_.load()
-                            : 0)
-      << "\033[0m";
+                            : 0);
 }
 
 void BaseModule::run(QueryCache &qdata, OutputCache &output,
                      const Graph::Ptr &graph,
                      const std::shared_ptr<TaskExecutor> &executor) {
   CLOG(DEBUG, "tactic.module")
-      << "\033[1;31mRunning module: " << name() << "\033[0m";
+      << "Running module: " << name();
   common::timing::Stopwatch timer;
   common::timing::Stopwatch<boost::chrono::thread_clock> thread_timer;
   ++count_;
@@ -57,7 +56,7 @@ void BaseModule::runAsync(QueryCache &qdata, OutputCache &output,
                           const size_t &priority,
                           const boost::uuids::uuid &dep_id) {
   CLOG(DEBUG, "tactic.module")
-      << "\033[1;31mRunning module (async): " << name() << "\033[0m";
+      << "Running module (async): " << name();
   common::timing::Stopwatch timer;
   common::timing::Stopwatch<boost::chrono::thread_clock> thread_timer;
   timer_.start();

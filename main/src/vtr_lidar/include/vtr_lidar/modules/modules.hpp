@@ -35,6 +35,7 @@
 
 #include "vtr_lidar/modules/odometry/odometry_doppler_module.hpp"
 #include "vtr_lidar/modules/odometry/odometry_icp_module.hpp"
+#include "vtr_lidar/modules/odometry/odometry_icp_batch_module.hpp"
 #include "vtr_lidar/modules/odometry/odometry_liv_module.hpp"
 #include "vtr_lidar/modules/odometry/odometry_map_maintenance_module_v2.hpp"
 #include "vtr_lidar/modules/odometry/visual_map_maintenance_module.hpp"
@@ -43,6 +44,7 @@
 
 #include "vtr_lidar/modules/localization/localization_daicp_module.hpp"
 #include "vtr_lidar/modules/localization/localization_icp_module.hpp"
+#include "vtr_lidar/modules/localization/localization_icp_batch_module.hpp"
 #include "vtr_lidar/modules/localization/localization_liv_module.hpp"
 #include "vtr_lidar/modules/localization/localization_map_recall_module.hpp"
 #include "vtr_lidar/modules/localization/localization_map_recall_module_lv.hpp"
