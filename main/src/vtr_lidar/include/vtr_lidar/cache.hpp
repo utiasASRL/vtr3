@@ -69,19 +69,21 @@ struct LidarQueryCache : virtual public tactic::QueryCache {
   tactic::Cache<cv::Mat> pixel_to_point_index;
   /// Current frame ORB features
   tactic::Cache<IntensityFeatures> live_intensity_features;
-  /// Previous keyframe ORB features (persists across frames for tracking)
+  /// Features of the last successful scan, in the sensor frame at that scan's
+  /// stamp (persists across frames for tracking)
   tactic::Cache<std::shared_ptr<IntensityFeatures>> prev_intensity_features;
-  /// Live features motion-undistorted to scan end (sensor frame), produced by
-  /// odometry on success for the visual map maintenance module
+  /// Robot pose (T_r_m, odometry map frame) at the stamp of
+  /// prev_intensity_features (persists across frames with them)
+  tactic::Cache<lgmath::se3::Transformation> T_r_m_prev_features;
+  /// Live features motion-undistorted to the scan stamp (sensor frame, the
+  /// frame of undistorted_point_cloud, paired with T_r_m_odo), produced by
+  /// odometry on success for the visual map maintenance module and the LIV
+  /// localization (which uses live_intensity_features when it is not set)
   tactic::Cache<IntensityFeatures> undistorted_intensity_features;
   /// For every feature of undistorted_intensity_features, the index of the
   /// landmark of sliding_feature_map_odo that odometry matched it to
   /// (mutual nearest neighbour + MD-RANSAC inlier), -1 = none
   tactic::Cache<std::vector<int>> feature_matched_landmark;
-  /// Live features in the sensor frame at the scan stamp (the frame of
-  /// undistorted_point_cloud), motion-undistorted by odometry on success and
-  /// as measured otherwise; used by the LIV localization
-  tactic::Cache<IntensityFeatures> stamp_intensity_features;
   /// Sliding visual landmark map for odometry (odometry map frame)
   tactic::Cache<IntensityFeatureMap> sliding_feature_map_odo;
 

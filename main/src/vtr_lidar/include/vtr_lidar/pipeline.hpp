@@ -114,6 +114,8 @@ class LidarPipeline : public tactic::BasePipeline {
 
   /** \brief Previous-frame intensity features for LIV odometry */
   std::shared_ptr<std::shared_ptr<IntensityFeatures>> prev_intensity_features_;
+  /** \brief Robot pose at the stamp of prev_intensity_features_ */
+  std::shared_ptr<lgmath::se3::Transformation> T_r_m_prev_features_;
 
   /// localization cached data
   /** \brief Current submap for localization */

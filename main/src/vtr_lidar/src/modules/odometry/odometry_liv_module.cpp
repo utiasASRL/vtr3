@@ -173,17 +173,6 @@ auto OdometryLIVModule::Config::fromROS(
   config->sigma_range = node->declare_parameter<double>(param_prefix + ".sigma_range", config->sigma_range);
   config->range_loss_scale = node->declare_parameter<double>(param_prefix + ".range_loss_scale", config->range_loss_scale);
 
-  // ── Kinematic regulation prior ──
-  config->use_kinematic_regulation = node->declare_parameter<bool>(param_prefix + ".use_kinematic_regulation", config->use_kinematic_regulation);
-  const auto kin_sigma = node->declare_parameter<std::vector<double>>(param_prefix + ".kinematic_regulation_sigma", std::vector<double>{0.05, 0.01, 0.02, 0.02});
-  if (kin_sigma.size() != 4) {
-    std::string err{"kinematic_regulation_sigma must have 4 elements!"};
-    CLOG(ERROR, "lidar.odometry_liv") << err;
-    throw std::invalid_argument{err};
-  }
-  for (int i = 0; i < 4; ++i)
-    config->kinematic_regulation_sigma(i) = std::max(kin_sigma[i], 1e-9);
-
   // ── OusterProjector sensor metadata ──
   // These come from the JSON file flattened at node level.
   // The IntensityFeatureExtractionModule may have already declared them.
@@ -306,13 +295,16 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
     *qdata.odo_success = true;
     // clang-format on
 
-    // Store current features as prev for next frame (use = to overwrite
-    // any existing value injected by the pipeline)
+    // Store current features as prev for next frame, with the robot pose they
+    // are expressed at (use = to overwrite any existing value injected by the
+    // pipeline)
     if (qdata.live_intensity_features.valid()) {
       auto feat_copy = std::make_shared<IntensityFeatures>(*qdata.live_intensity_features);
       qdata.prev_intensity_features = feat_copy;
+      qdata.T_r_m_prev_features = lgmath::se3::Transformation();
       // seed the visual feature map with the raw first frame (treated as
-      // observed at scan end, like the lidar map seeding)
+      // observed at the stamp, like the lidar map seeding; the pose there is
+      // the identity, T_r_m_odo above)
       if (config_->use_visual) qdata.undistorted_intensity_features = feat_copy;
     }
     return;
@@ -355,7 +347,6 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
   Evaluable<Eigen::Matrix<double, 6, 1>>::ConstPtr w_m_r_in_r_eval = nullptr;
   const_vel::Interface::Ptr trajectory = nullptr;
   std::vector<StateVarBase::Ptr> state_vars;
-  std::vector<VSpaceStateVar<6>::Ptr> vel_state_vars;
   const int64_t num_states = config_->traj_num_extra_states + 2;
   lgmath::se3::Transformation T_r_m_odo_prior_new;
   Eigen::Matrix<double, 6, 1> w_m_r_in_r_odo_prior_new;
@@ -388,7 +379,6 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
     trajectory->add(knot_time, T_r_m_var, w_m_r_in_r_var);
     state_vars.emplace_back(T_r_m_var);
     state_vars.emplace_back(w_m_r_in_r_var);
-    vel_state_vars.emplace_back(w_m_r_in_r_var);
   }
 
   // State prior
@@ -402,6 +392,7 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
   /// Compound transform for alignment
   const auto T_m_s_eval = inverse(compose(T_s_r_var, T_r_m_eval));
 
+  /// === for speed up === ///
   /// Pose evaluators T_m_s(t) (sensor at time t -> map), created once per
   /// scan and reused in every ICP step: an evaluator reads the current knot
   /// values each time it is evaluated, and its interpolation coefficients
@@ -415,6 +406,7 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
       it = T_m_s_cache.emplace(t, inverse(compose(T_s_r_var, trajectory->getPoseInterpolator(Time(t))))).first;
     return it->second;
   };
+  /// === for speed up === ///
 
   /// Initialize aligned points
   pcl::PointCloud<PointWithInfo> aligned_points(query_points);
@@ -433,6 +425,7 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
   auto kdtree = std::make_unique<KDTree<PointWithInfo>>(3, adapter, tree_params);
   kdtree->buildIndex();
 
+  /// === for speed up === ///
   /// Align the query points (and normals) with the current trajectory
   /// estimate. With use_trajectory_estimation, every point is moved with the
   /// interpolated pose at its own firing time. Otherwise every point uses the
@@ -480,6 +473,8 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
 
   /// Initial alignment
   alignQueryPoints();
+  /// === for speed up === ///
+
 
   // Time at which a feature is used, the same rule as for the lidar points:
   // with use_trajectory_estimation, its own firing time (the trajectory is
@@ -505,9 +500,9 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
   //  same dt for all of them with a rigid scan). If too few
   //  map matches survive, the features of the previous scan are used instead.
   //  Landmarks are timeless points in the odometry map frame. The previous
-  //  scan's features are stored in the sensor frame at the end of that scan
-  //  (= the start of this scan), so they become map-frame points with the
-  //  prior pose.
+  //  scan's features are stored in the sensor frame at that scan's stamp,
+  //  together with the robot pose there (T_r_m_prev_features), so they
+  //  become map-frame points with that pose.
   // ════════════════════════════════════════════════════════════════════════
   std::vector<FeatureMatch> feature_matches;
   std::vector<int> matched_landmark;  // per live feature, -1 = none
@@ -526,7 +521,6 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
 
     // sensor pose at the start of the scan (the previous scan's optimised end)
     const Eigen::Matrix4d T_s_m_start = T_s_r.matrix() * T_r_m_odo_prior.matrix();
-    const Eigen::Matrix4d T_m_s_start = T_s_m_start.inverse();
 
     MdRansacParams ransac_params;
     ransac_params.max_iterations = config_->ransac_max_iterations;
@@ -617,17 +611,21 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
     if (static_cast<int>(feature_matches.size()) < config_->map_match_min_matches &&
         qdata.prev_intensity_features.valid() &&
         *qdata.prev_intensity_features &&
-        !(*qdata.prev_intensity_features)->empty()) {
+        !(*qdata.prev_intensity_features)->empty() &&
+        qdata.T_r_m_prev_features.valid()) {
       const auto& prev_feat = **qdata.prev_intensity_features;
-      const Eigen::Matrix3d R_m_s_start = T_m_s_start.block<3, 3>(0, 0);
+      // sensor pose at the previous scan's stamp, where its features are
+      const Eigen::Matrix4d T_m_s_prev =
+          (T_s_r.matrix() * qdata.T_r_m_prev_features->matrix()).inverse();
+      const Eigen::Matrix3d R_m_s_prev = T_m_s_prev.block<3, 3>(0, 0);
       const Eigen::Matrix<double, 3, Eigen::Dynamic> prev_points_m =
-          (R_m_s_start * prev_feat.points_3d).colwise() +
-          T_m_s_start.block<3, 1>(0, 3);
+          (R_m_s_prev * prev_feat.points_3d).colwise() +
+          T_m_s_prev.block<3, 1>(0, 3);
       std::vector<Eigen::Matrix3d> prev_covs_m(prev_feat.size(), default_cov);
       if (prev_feat.hasCovs())
         for (int i = 0; i < prev_feat.size(); ++i)
           prev_covs_m[i] =
-              R_m_s_start * prev_feat.covs[i] * R_m_s_start.transpose();
+              R_m_s_prev * prev_feat.covs[i] * R_m_s_prev.transpose();
 
       int num_prev_candidates = 0;
       auto prev_matches = associate(prev_points_m, prev_covs_m,
@@ -799,31 +797,6 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
         const auto error_func = imu::GyroErrorEvaluator::MakeShared(w_m_r_in_r_intp_eval, bias, gyro_meas_r);
         const auto gyro_cost = WeightedLeastSqCostTerm<3>::MakeShared(error_func, noise_model_gyro, loss_func_gyro);
         problem.addCostTerm(gyro_cost);
-      }
-    }
-
-    // ── Kinematic regulation cost terms ──
-    // Penalizes lateral velocity, vertical velocity, roll rate and pitch
-    // rate on every velocity knot (nonholonomic ground-vehicle prior).
-    if (config_->use_kinematic_regulation) {
-      Eigen::Matrix<double, 4, 6> H = Eigen::Matrix<double, 4, 6>::Zero();
-      H(0, 1) = 1.0;  // lateral velocity: rho_y
-      H(1, 2) = 1.0;  // vertical velocity: rho_z
-      H(2, 3) = 1.0;  // roll rate: phi_x
-      H(3, 4) = 1.0;  // pitch rate: phi_y
-
-      Eigen::Matrix<double, 4, 4> kin_cov = Eigen::Matrix<double, 4, 4>::Zero();
-      kin_cov.diagonal() = config_->kinematic_regulation_sigma.array().square().matrix();
-      const auto noise_model_kin = StaticNoiseModel<4>::MakeShared(kin_cov);
-      const auto loss_func_kin = L2LossFunc::MakeShared();
-
-      for (const auto& w_var : vel_state_vars) {
-        auto selected_velocity = vspace::mmult<4, 6>(w_var, H);
-        auto error_func = vspace::vspace_error<4>(
-            selected_velocity, Eigen::Matrix<double, 4, 1>::Zero());
-        auto kin_cost = WeightedLeastSqCostTerm<4>::MakeShared(
-            error_func, noise_model_kin, loss_func_kin);
-        problem.addCostTerm(kin_cost);
       }
     }
 
@@ -1115,7 +1088,10 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
 
   if (matched_points_ratio > config_->min_matched_ratio &&
       estimate_reasonable && !solver_failed) {
-    // Undistort the preprocessed pointcloud
+    // Undistort the preprocessed pointcloud. aligned_mat already holds
+    // T_m_s(t_i) * p_i (per-time interpolation, from the last
+    // alignQueryPoints() call after the final solve); T_s_m at the scan stamp
+    // brings every point into the one sensor frame at query_time.
     const auto T_s_m = T_m_s_eval->evaluate().matrix().inverse().cast<float>();
     aligned_mat = T_s_m * aligned_mat;
     aligned_norms_mat = T_s_m * aligned_norms_mat;
@@ -1206,65 +1182,51 @@ void OdometryLIVModule::run_(QueryCache& qdata0, OutputCache&,
 
   // ── Features for the map maintenance, the next frame and localization ──
   // On success, every feature 3-D point is moved from its time featureTime(t)
-  // with the optimized trajectory (its covariance is rotated the same way):
-  //  * to the sensor frame at frame_end_time: these go to the visual map
-  //    maintenance module, together with the landmark each one was matched
-  //    to, and become the previous-scan features of the next frame (they are
-  //    then expressed exactly at its frame_start_time, where the prior pose
-  //    is);
-  //  * to the sensor frame at the scan stamp: the frame of the undistorted
-  //    lidar cloud, used with it by the localization.
-  // With use_trajectory_estimation this is the motion undistortion of the
-  // features; with a rigid scan featureTime(t) is frame_end_time, as for the
-  // lidar points.
-  // On failure, the map and next-frame features are not updated (the prior
-  // pose and the previous-scan features both stay at the last successful
-  // scan), and localization gets the features as measured, as it gets the
-  // lidar points.
-  if (qdata.live_intensity_features.valid() && config_->use_visual) {
-    if (*qdata.odo_success) {
-      auto feat_end = std::make_shared<IntensityFeatures>(*qdata.live_intensity_features);
-      auto feat_stamp = std::make_shared<IntensityFeatures>(*qdata.live_intensity_features);
-      const bool has_covs = feat_end->hasCovs();
-      const auto T_r_m_end_eval = trajectory->getPoseInterpolator(Time(static_cast<int64_t>(frame_end_time)));
-      const Eigen::Matrix4d T_s_m_end = compose(T_s_r_var, T_r_m_end_eval)->evaluate().matrix();
-      const Eigen::Matrix4d T_s_m_stamp = T_m_s_eval->evaluate().matrix().inverse();
-      for (int i = 0; i < feat_end->size(); ++i) {
-        const Eigen::Vector3d p = feat_end->points_3d.col(i);
-        if (!p.allFinite() || p.norm() < 0.1) continue;
-        const bool has_time = i < static_cast<int>(feat_end->timestamps.size());
-        const int64_t t_feat = has_time ? featureTime(feat_end->timestamps[i]) : frame_end_time;
-        const Eigen::Matrix4d T_m_s_t = T_m_s_at(t_feat)->evaluate().matrix();
-        const Eigen::Vector4d p_h = (Eigen::Vector4d() << p, 1.0).finished();
-        const Eigen::Matrix4d T_send_st = T_s_m_end * T_m_s_t;
-        const Eigen::Matrix4d T_sstamp_st = T_s_m_stamp * T_m_s_t;
-        feat_end->points_3d.col(i) = (T_send_st * p_h).head<3>();
-        feat_stamp->points_3d.col(i) = (T_sstamp_st * p_h).head<3>();
-        if (has_covs) {
-          const Eigen::Matrix3d R_end = T_send_st.block<3, 3>(0, 0);
-          const Eigen::Matrix3d R_stamp = T_sstamp_st.block<3, 3>(0, 0);
-          feat_end->covs[i] = R_end * feat_end->covs[i] * R_end.transpose();
-          feat_stamp->covs[i] = R_stamp * feat_stamp->covs[i] * R_stamp.transpose();
-        }
-        if (has_time) {
-          feat_end->timestamps[i] = frame_end_time;  // now expressed at scan end
-          feat_stamp->timestamps[i] = query_stamp;   // now expressed at the stamp
-        }
+  // to the sensor frame at the scan stamp (query_time) with the optimized
+  // trajectory, the same convention as the undistorted lidar cloud (its
+  // covariance is rotated the same way). With use_trajectory_estimation this
+  // is the motion undistortion of the features; with a rigid scan
+  // featureTime(t) is frame_end_time, as for the lidar points. The one set of
+  // features, always paired with the robot pose at the stamp (T_r_m_odo):
+  //  * goes to the visual map maintenance module, together with the landmark
+  //    each one was matched to;
+  //  * becomes the previous-scan features of the next frame, stored with that
+  //    pose (T_r_m_prev_features);
+  //  * is used by the localization together with the lidar cloud.
+  // On failure nothing is stored: the previous-scan features and their pose
+  // both stay at the last successful scan, and localization falls back to
+  // the features as measured (live_intensity_features), as it gets the lidar
+  // points as measured.
+  if (qdata.live_intensity_features.valid() && config_->use_visual &&
+      *qdata.odo_success) {
+    auto feat = std::make_shared<IntensityFeatures>(*qdata.live_intensity_features);
+    const bool has_covs = feat->hasCovs();
+    const lgmath::se3::Transformation T_r_m_stamp = T_r_m_eval->value();
+    const Eigen::Matrix4d T_s_m_stamp = T_m_s_eval->evaluate().matrix().inverse();
+    for (int i = 0; i < feat->size(); ++i) {
+      const Eigen::Vector3d p = feat->points_3d.col(i);
+      if (!p.allFinite() || p.norm() < 0.1) continue;
+      const bool has_time = i < static_cast<int>(feat->timestamps.size());
+      const int64_t t_feat = has_time ? featureTime(feat->timestamps[i]) : frame_end_time;
+      const Eigen::Matrix4d T_m_s_t = T_m_s_at(t_feat)->evaluate().matrix();
+      const Eigen::Matrix4d T_sstamp_st = T_s_m_stamp * T_m_s_t;
+      feat->points_3d.col(i) = (T_sstamp_st * p.homogeneous()).head<3>();
+      if (has_covs) {
+        const Eigen::Matrix3d R = T_sstamp_st.block<3, 3>(0, 0);
+        feat->covs[i] = R * feat->covs[i] * R.transpose();
       }
-      // undistorted features (sensor frame at scan end) for the visual map
-      // maintenance module
-      qdata.undistorted_intensity_features = feat_end;
-      if (static_cast<int>(matched_landmark.size()) != feat_end->size())
-        matched_landmark.assign(feat_end->size(), -1);
-      qdata.feature_matched_landmark = matched_landmark;
-      // use = to overwrite the value injected by the pipeline
-      qdata.prev_intensity_features = feat_end;
-      // undistorted features (sensor frame at the stamp) for localization
-      qdata.stamp_intensity_features = feat_stamp;
-    } else {
-      qdata.stamp_intensity_features =
-          std::make_shared<IntensityFeatures>(*qdata.live_intensity_features);
+      if (has_time) feat->timestamps[i] = query_stamp;  // now expressed at the stamp
     }
+    // undistorted features (sensor frame at the stamp) for the visual map
+    // maintenance module and the localization
+    qdata.undistorted_intensity_features = feat;
+    if (static_cast<int>(matched_landmark.size()) != feat->size())
+      matched_landmark.assign(feat->size(), -1);
+    qdata.feature_matched_landmark = matched_landmark;
+    // previous-scan features of the next frame and the robot pose they are
+    // expressed at (use = to overwrite the values injected by the pipeline)
+    qdata.prev_intensity_features = feat;
+    qdata.T_r_m_prev_features = T_r_m_stamp;
   }
   timers.stop(StageTimers::OUTPUTS);
   CLOG(DEBUG, "lidar.odometry_liv")

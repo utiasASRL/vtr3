@@ -86,6 +86,7 @@ void LidarPipeline::reset() {
   cov_prior_ = nullptr;
   timestamp_prior_ = nullptr;
   prev_intensity_features_ = nullptr;
+  T_r_m_prev_features_ = nullptr;
 
   // localization cached data
   submap_loc_ = nullptr;
@@ -129,6 +130,9 @@ void LidarPipeline::runOdometry_(const QueryCache::Ptr &qdata0,
   if (prev_intensity_features_ != nullptr) {
     qdata->prev_intensity_features = prev_intensity_features_;
   }
+  if (T_r_m_prev_features_ != nullptr) {
+    qdata->T_r_m_prev_features = T_r_m_prev_features_;
+  }
 
   // set the current sliding visual feature map for odometry
   if (sliding_feature_map_odo_ != nullptr) {
@@ -154,6 +158,9 @@ void LidarPipeline::runOdometry_(const QueryCache::Ptr &qdata0,
   // Capture prev_intensity_features for next frame
   if (qdata->prev_intensity_features.valid()) {
     prev_intensity_features_ = qdata->prev_intensity_features.ptr();
+  }
+  if (qdata->T_r_m_prev_features.valid()) {
+    T_r_m_prev_features_ = qdata->T_r_m_prev_features.ptr();
   }
 
   // store the current sliding visual feature map for odometry

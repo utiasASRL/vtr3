@@ -302,14 +302,6 @@
         sigma_range: 0.1               # metres, 1-sigma
         range_loss_scale: 1.0          # Cauchy kernel width
 
-        # kinematic regulation prior on each velocity knot (livo swf.kinematic_prior)
-        use_kinematic_regulation: false
-        kinematic_regulation_sigma:    # [lateral vel, vertical vel, roll rate, pitch rate]
-          - 0.05
-          - 0.01
-          - 0.02
-          - 0.02
-
         # OusterProjector sensor metadata (loaded from os_warthog.json via launch)
         u_shift: 0
         destagger: true

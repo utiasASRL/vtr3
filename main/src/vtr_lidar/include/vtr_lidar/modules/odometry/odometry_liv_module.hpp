@@ -130,13 +130,6 @@ class OdometryLIVModule : public tactic::BaseModule {
     /// Cauchy loss function kernel width for range error
     double range_loss_scale = 1.0;
 
-    /// Enable/disable kinematic regulation prior on each velocity knot
-    /// (penalizes lateral velocity, vertical velocity, roll & pitch rates)
-    bool use_kinematic_regulation = false;
-    /// 1-σ for [lateral vel, vertical vel, roll rate, pitch rate]
-    Eigen::Matrix<double, 4, 1> kinematic_regulation_sigma =
-        (Eigen::Matrix<double, 4, 1>() << 0.05, 0.01, 0.02, 0.02).finished();
-
     // ────────── OusterProjector sensor metadata ──────────
     int pixels_per_column = 128;
     int columns_per_frame = 1024;

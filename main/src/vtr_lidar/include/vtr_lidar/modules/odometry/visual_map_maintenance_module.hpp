@@ -6,8 +6,9 @@
  * odometry, mirroring OdometryMapMaintenanceModuleV2 for lidar points:
  *
  *   1. takes the live intensity features that odometry motion-undistorted
- *      to the scan end (qdata.undistorted_intensity_features)
- *   2. transforms them into the odometry map frame using the scan-end pose
+ *      to the scan stamp (qdata.undistorted_intensity_features)
+ *   2. transforms them into the odometry map frame using the pose at the
+ *      stamp (qdata.T_r_m_odo), as the lidar map maintenance does
  *   3. merges them into the sliding feature map by association: features
  *      that odometry matched to a landmark update it, the others are merged
  *      into a nearby landmark (Mahalanobis gate + descriptor) or added

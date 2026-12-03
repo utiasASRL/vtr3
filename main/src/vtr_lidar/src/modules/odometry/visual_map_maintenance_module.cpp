@@ -58,11 +58,11 @@ void VisualMapMaintenanceModule::run_(QueryCache& qdata0, OutputCache&,
 
   auto& feature_map = *qdata.sliding_feature_map_odo;
 
-  // Features are in the sensor frame, motion-undistorted to the scan end.
-  // T_r_m_odo_prior is the robot pose at the scan end (timestamp_prior), so
-  // the map-frame positions are p_m = (T_s_r · T_r_m_odo_prior)⁻¹ · p_s.
+  // Features are in the sensor frame, motion-undistorted to the scan stamp
+  // (as undistorted_point_cloud). T_r_m_odo is the robot pose at the stamp,
+  // so the map-frame positions are p_m = (T_s_r · T_r_m_odo)⁻¹ · p_s.
   const auto& T_s_r = *qdata.T_s_r;
-  const auto& T_r_m = *qdata.T_r_m_odo_prior;
+  const auto& T_r_m = *qdata.T_r_m_odo;
   const Eigen::Matrix4d T_m_s = (T_s_r.matrix() * T_r_m.matrix()).inverse();
 
   Eigen::Matrix<double, 3, Eigen::Dynamic> points_m =
