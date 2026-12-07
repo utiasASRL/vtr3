@@ -4,8 +4,8 @@
 session_name: vtr_online_ouster_hunter_nmpc
 
 environment:
-  #  RMW_IMPLEMENTATION: rmw_zenoh_cpp
-  #  ZENOH_ROUTER_CONFIG_URI: $VTRROOT/hunter/hunter2_zenoh.json5
+  RMW_IMPLEMENTATION: rmw_zenoh_cpp
+  ZENOH_ROUTER_CONFIG_URI: $VTRROOT/hunter/hunter2_zenoh.json5
   ROBOT_NAME: col_mustard
 
 start_directory: ${VTRTEMP}

@@ -56,7 +56,7 @@
       #- lidar.obstacle_detection
       #- lidar.terrain_assessment
 
-    robot_frame: base_link
+    robot_frame: col_mustard/base_link
     env_info_topic: env_info
     lidar_frame: os_lidar
     lidar_topic: /ouster/points
@@ -90,7 +90,7 @@
         search_depth: 5
         search_back_depth: 10
         distance_warning: 5.0
-        alpha: 1.0
+        alpha: 0.0
       save_odometry_result: true
       save_localization_result: true
       visualize: true
@@ -181,7 +181,7 @@
         averaging_num_steps: 2
         verbose: false
         max_iterations: 1
-        min_matched_ratio: 0.85
+        min_matched_ratio: 0.75
         gyro_cov: 1e-3
         visualize: true
       mapping:
@@ -253,18 +253,19 @@
         planar_curv_weight: 0.0
         profile_curv_weight: 1.0 
         eop_weight: 1.0
-        min_vel: 0.5
+        min_vel: 0.8
+        eop_min_vel: 0.8
       mpc:
         # Controller Params
         extrapolate_robot_pose: true
         mpc_verbosity: false
-        forward_vel: 1.00
+        forward_vel: 0.8
         max_lin_vel: 1.5 # Note: This is set to 2.0 in the driver code currently
         max_ang_vel: 0.46
         max_ang_acc: 0.89
         ang_alpha: 0.0
         lin_alpha: 0.0
-        max_lin_acc: 0.5
+        max_lin_acc: 0.8
         vehicle_model: "bicycle"
         wheelbase: 0.65
         recovery_steps: 15
@@ -288,9 +289,13 @@
           r2: 1.0
           racc1: 2.0
           racc2: 3.5
+
       dist_model:
         csv_path: "/home/indro/ASRL/vtr3/models/disturbance_ds.csv"
         # Larger GP training set than the original's Husky settings (3 / 0.3), which left ~10 points
+        gp_hyperparam_path: "/home/indro/ASRL/vtr3/models/gp_hyperparams.yaml"
+        dt: 0.1
+        gn_max_iters: 20
         max_experiences_per_bin: 10
         min_experience_spacing: 0.1
 
