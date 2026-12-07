@@ -62,6 +62,8 @@ class BicycleMPCPathTracker : public BaseReferenceAdjustmentMPCPathTracker {
 
     double wheelbase = 0.55;
 
+    bool direct_use_ref_vel = false;
+
     static void loadConfig(Config::Ptr config,  
 		           const rclcpp::Node::SharedPtr& node,
                            const std::string& prefix = "path_planning");

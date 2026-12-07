@@ -53,6 +53,8 @@ auto BicycleMPCPathTracker::Config::loadConfig(BicycleMPCPathTracker::Config::Pt
   config->r_racc1 = node->declare_parameter<double>(prefix + ".mpc.reverse.racc1", config->r_racc1);
   config->r_racc2 = node->declare_parameter<double>(prefix + ".mpc.reverse.racc2", config->r_racc2);
 
+  config->direct_use_ref_vel = node->declare_parameter<bool>(prefix + ".mpc.direct_use_ref_vel", config->direct_use_ref_vel);
+
   // MISC
   config->command_history_length = node->declare_parameter<int>(prefix + ".mpc.command_history_length", config->command_history_length);
 }
@@ -104,6 +106,10 @@ void BicycleMPCPathTracker::loadMPCConfig(
   mpc_config->VF           = config_->forward_vel;
   mpc_config->vel_max(0)   = isReversing ? 0.0 : config_->max_lin_vel;
   mpc_config->vel_min(0)   = isReversing ? -config_->max_lin_vel : 0.0;
+  if (config_->direct_use_ref_vel) {
+    mpc_config->vel_max(0) = isReversing ? -config_->forward_vel : config_->forward_vel;
+    mpc_config->vel_min(0) = isReversing ? -config_->forward_vel : config_->forward_vel;
+  }
   mpc_config->vel_max(1)   = config_->max_ang_vel;
   mpc_config->vel_min(1)   = -config_->max_ang_vel;
   mpc_config->previous_vel = {-w_p_r_in_r(0, 0), applied_vel(1)};

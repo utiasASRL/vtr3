@@ -269,10 +269,7 @@
         wheelbase: 0.65
         recovery_steps: 15
         failure_threshold: 5
-        elm_ff:
-          p: 2.0
-          model_path: "/home/indro/ASRL/vtr3/models/elm/ELM_hilly.pt"
-
+        direct_use_ref_vel: true
 
         # Tunable controller parameters(Currently only works for the Bicycle)
         forward:
