@@ -109,6 +109,7 @@ void BicycleMPCPathTracker::loadMPCConfig(
   if (config_->direct_use_ref_vel) {
     mpc_config->vel_max(0) = isReversing ? -config_->forward_vel : config_->forward_vel;
     mpc_config->vel_min(0) = isReversing ? -config_->forward_vel : config_->forward_vel;
+    mpc_config->lin_acc_max = 100.0;
   }
   mpc_config->vel_max(1)   = config_->max_ang_vel;
   mpc_config->vel_min(1)   = -config_->max_ang_vel;
