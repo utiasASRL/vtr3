@@ -32,6 +32,9 @@ StateInterface::Ptr Pause::nextStep(const StateInterface &new_state) const {
   if (Spin::InChain(new_state))
     return nullptr;
 
+  if (WaitForDependency::InChain(new_state))
+    return nullptr;
+
   // If we aren't changing to a different chain, there is no intermediate step
   // If we didn't hit one of the above cases, then something is wrong
   std::stringstream ss;

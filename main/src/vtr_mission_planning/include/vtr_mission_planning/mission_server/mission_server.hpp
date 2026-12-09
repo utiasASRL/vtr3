@@ -18,6 +18,8 @@
  */
 #pragma once
 
+#include <set>
+
 #include "vtr_mission_planning/state_machine/state_machine.hpp"
 
 namespace vtr {
@@ -49,6 +51,8 @@ enum class GoalTarget : int8_t {
   Localize = 3,
   SelectController = 4,
   Pause = 5,
+  WaitForDependency = 6,
+  PublishDependency = 7,
 };
 std::ostream& operator<<(std::ostream& os, const GoalTarget& goal_target);
 
@@ -86,6 +90,7 @@ class GoalInterface {
   static std::chrono::milliseconds pause_before(const GoalHandle& gh) { return gh.pause_before; }
   static std::chrono::milliseconds pause_after(const GoalHandle& gh) { return gh.pause_after; }
   static std::string controller_name(const GoalHandle& gh) { return gh.controller_name;  }
+  static ActionDependency dependency(const GoalHandle& gh) { return gh.dependency; }
   // clang-format on
 };
 
@@ -117,6 +122,13 @@ class MissionServer : public StateMachineCallback {
   void beginGoals();
   bool hasGoal(const GoalId& goal_id);
   void processCommand(const Command& command);
+  /**
+   * \brief Notify the server that an action dependency event has occurred.
+   * Ends the current goal if it is waiting for this dependency. Dependencies
+   * are remembered so a wait goal started after its event arrived ends
+   * immediately.
+   */
+  void dependencyReceived(const ActionDependency& dependency);
 
   /** \brief State machine callbacks */
   void stateSuccess() override;
@@ -158,6 +170,8 @@ class MissionServer : public StateMachineCallback {
   GoalId current_goal_id_ = GoalInterface<GoalHandle>::InvalidId();
   GoalState current_goal_state_ = GoalState::Empty;
   ServerState current_server_state_ = ServerState::Empty;
+  /** \brief Every action dependency event received so far */
+  std::set<ActionDependency> received_dependencies_;
 
  private:
   /** \brief signal the process thread to stop */
@@ -285,6 +299,21 @@ void MissionServer<GoalHandle>::cancelGoal(const GoalHandle& gh) {
   const auto goal_id = GoalInterface<GoalHandle>::id(gh);
   CLOG(DEBUG, "mission.server") << "Requested remove goal " << goal_id;
 
+  if (goal_id == GoalInterface<GoalHandle>::InvalidId()) {
+    // Cancel everything, as stop() does: drop the queue and the current goal so
+    // the server returns to Empty. Leaving the current goal set kept the server
+    // Processing a goal that no longer exists, and beginGoals() never ran again.
+    goal_queue_.clear();
+    goal_map_.clear();
+    const auto reset_sm = clearCurrentGoal();
+    cv_stop_or_goal_changed_.notify_all();
+    serverStateChanged();
+    lock.unlock();
+    if (reset_sm)
+      if (const auto state_machine = getStateMachine()) state_machine->handle(Event::Reset());
+    return;
+  }
+
   if (goal_id != current_goal_id_) {
     for (auto iter = goal_queue_.begin(); iter != goal_queue_.end(); ++iter) {
       if (*iter == goal_id) {
@@ -298,15 +327,10 @@ void MissionServer<GoalHandle>::cancelGoal(const GoalHandle& gh) {
   
   cv_stop_or_goal_changed_.notify_all();
   
+  const bool is_current = goal_id == current_goal_id_;
   lock.unlock();
   if (const auto state_machine = getStateMachine()){
-    if (goal_id == GoalInterface<GoalHandle>::InvalidId()) {
-      state_machine->handle(Event::Reset());
-      goal_queue_.clear();
-      goal_map_.clear();
-    } else if (goal_id == current_goal_id_) {
-      state_machine->handle(Event::EndGoal());
-    }
+    if (is_current) state_machine->handle(Event::EndGoal());
   }
   serverStateChanged();
     
@@ -372,6 +396,30 @@ void MissionServer<GoalHandle>::processCommand(const Command& command) {
       throw std::runtime_error("Unknown command encountered.");
       return;
   }
+}
+
+template <class GoalHandle>
+void MissionServer<GoalHandle>::dependencyReceived(
+    const ActionDependency& dependency) {
+  UniqueLock lock(mutex_);
+  CLOG(INFO, "mission.server") << "Received action dependency " << dependency;
+  received_dependencies_.insert(dependency);
+
+  // Only forward to the state machine if the running goal waits for this one
+  if (current_goal_id_ == GoalInterface<GoalHandle>::InvalidId() ||
+      current_goal_state_ != GoalState::Running)
+    return;
+  const auto& current_goal = goal_map_.at(current_goal_id_);
+  if (GoalInterface<GoalHandle>::target(current_goal) !=
+          GoalTarget::WaitForDependency ||
+      GoalInterface<GoalHandle>::dependency(current_goal) != dependency)
+    return;
+
+  // state machine handle must not be called within mission server lock
+  lock.unlock();
+  if (const auto state_machine = getStateMachine())
+    // block so that the event is not dropped if the state machine is busy
+    state_machine->handle(Event::DependencyReceived(dependency), true);
 }
 
 template <class GoalHandle>
@@ -475,6 +523,29 @@ void MissionServer<GoalHandle>::startGoal() {
       }
       case GoalTarget::Pause: {
         state_machine->handle(Event::StartPause());
+        break;
+      }
+      case GoalTarget::WaitForDependency: {
+        const auto dependency =
+            GoalInterface<GoalHandle>::dependency(current_goal);
+        // block so that this event cannot be dropped by a busy state machine
+        state_machine->handle(Event::StartWaitForDependency(dependency), true);
+        // the dependency may have arrived before this goal was started
+        bool already_received = false;
+        {
+          LockGuard dep_lock(mutex_);
+          already_received = received_dependencies_.count(dependency) > 0;
+        }
+        if (already_received) {
+          CLOG(INFO, "mission.server")
+              << "Action dependency " << dependency << " already received.";
+          state_machine->handle(Event::DependencyReceived(dependency), true);
+        }
+        break;
+      }
+      case GoalTarget::PublishDependency: {
+        state_machine->handle(Event::PublishDependency(
+            GoalInterface<GoalHandle>::dependency(current_goal)));
         break;
       }
       default:

@@ -1,0 +1,37 @@
+## Mission console development without robots
+# Two fake navigators (vtr_gui fake_navigator) and their robot bridges, sharing one
+# ADG topic like a real fleet. Then open
+#   http://localhost:5290/?robots=localhost:5290,localhost:5291
+# Ports 5290/5291 and a separate ROS domain keep it apart from a real navigator or
+# bridge (port 5200) on this machine or network.
+#
+# After changing the console, `colcon build --packages-select vtr_gui` and reload the
+# page; restart the bridge panes only if robot_bridge.py itself changed.
+session_name: vtr_dev_fake_two_robots
+
+environment:
+  ROS_DOMAIN_ID: "77"
+  # ADG events go over one shared topic, as on the hunter robots
+  ADG: "-r action_dependency:=/action_dependency"
+  FLEET: "-p fleet_config:=${VTRSRC}/config/fleet_dev.yaml"
+
+start_directory: ${VTRTEMP}
+suppress_history: false
+
+windows:
+  - window_name: fake_navigators
+    layout: even-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      - ros2 run vtr_gui fake_navigator --ros-args -r __ns:=/scarlet/vtr $ADG -p start_vertex:=0-0
+      - ros2 run vtr_gui fake_navigator --ros-args -r __ns:=/green/vtr $ADG -p start_vertex:=1-0
+
+  - window_name: robot_bridges
+    layout: even-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      - ros2 run vtr_gui robot_bridge --ros-args -r __ns:=/scarlet/vtr $ADG $FLEET -p port:=5290
+      - ros2 run vtr_gui robot_bridge --ros-args -r __ns:=/green/vtr $ADG $FLEET -p port:=5291
+      - echo "Console: http://localhost:5290/?robots=localhost:5290,localhost:5291"

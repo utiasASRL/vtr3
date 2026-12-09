@@ -110,8 +110,9 @@ public:
   struct Config : public CasadiUnicycleMPC::Config {
     PTR_TYPEDEFS(Config);
     std::vector<DM> leader_reference_poses;
-    double distance = 0.5;
-    double distance_margin = 1.0;
+    double distance = 0.5;      // target distance to the leader (cost term)
+    double distance_min = 0.0;  // hard lower bound on distance to the leader
+    double distance_max = 1.5;  // hard upper bound on distance to the leader
     double Q_dist = 1.0;
 
     Config(const int nStates=3, const int nControl=2, const int N=15, const double DT=0.25)
@@ -186,8 +187,9 @@ public:
     PTR_TYPEDEFS(Config);
     
     std::vector<DM> leader_reference_poses;
-    double distance = 0.5;
-    double distance_margin = 1.0;
+    double distance = 0.5;      // target distance to the leader (cost term)
+    double distance_min = 0.0;  // hard lower bound on distance to the leader
+    double distance_max = 1.5;  // hard upper bound on distance to the leader
     double Q_dist = 1.0;
 
     Config(const int nStates=3, const int nControl=2, const int N=15, const double DT=0.25)

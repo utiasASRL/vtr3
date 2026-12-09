@@ -91,6 +91,11 @@ struct TestCallback : public StateMachineCallback {
   void stateSuccess() override {
     LOG(WARNING) << "State success has been notified!";
   }
+  void publishDependency(const ActionDependency& dependency) override {
+    LOG(WARNING) << "Publishing dependency " << dependency;
+    published_dependencies.push_back(dependency);
+  }
+  std::vector<ActionDependency> published_dependencies;
 };
 
 struct TestStateMachine : public StateMachineInterface {
@@ -104,11 +109,23 @@ struct TestStateMachine : public StateMachineInterface {
               const bool block = false) override {
     CLOG(WARNING, "mission.state_machine")
         << "Handling event: " << *event << ", block: " << block;
+    std::lock_guard<std::mutex> lock(events_mutex);
+    events.push_back(event);
+  }
+
+  /** \brief events handled so far, for tests to inspect */
+  std::vector<Event::Ptr> eventsSoFar() {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    return events;
   }
 
   StateMachineCallback::Ptr callback() const {
     return StateMachineInterface::callback();
   }
+
+ private:
+  std::mutex events_mutex;
+  std::vector<Event::Ptr> events;
 };
 
 struct TestGoalHandle {
@@ -117,13 +134,15 @@ struct TestGoalHandle {
                  const std::chrono::milliseconds& pause_before0 = 0ms,
                  const std::chrono::milliseconds& pause_after0 = 0ms,
                  const std::list<tactic::VertexId>& path0 = {},
-                 const std::string& controller_name0 = "")
+                 const std::string& controller_name0 = "",
+                 const ActionDependency& dependency0 = ActionDependency())
       : id(id0),
         target(target0),
         pause_before(pause_before0),
         pause_after(pause_after0),
         path(path0),
-        controller_name(controller_name0) {}
+        controller_name(controller_name0),
+        dependency(dependency0) {}
 
   int id;
   GoalTarget target;
@@ -131,6 +150,7 @@ struct TestGoalHandle {
   std::chrono::milliseconds pause_after;
   std::list<tactic::VertexId> path;
   std::string controller_name;
+  ActionDependency dependency;
 };
 
 }  // namespace mission_planning

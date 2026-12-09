@@ -18,6 +18,9 @@
  */
 #include "vtr_mission_planning/state_machine/states/localize/metric_localize.hpp"
 
+#include <algorithm>
+#include <iterator>
+
 namespace vtr {
 namespace mission_planning {
 namespace localize {
@@ -78,9 +81,25 @@ void MetricLocalize::onEntry(StateMachine &state_machine,
   Parent::onEntry(state_machine, old_state);
 
   const auto tactic = getTactic(state_machine);
-  const auto persistent_loc = tactic->getPersistentLoc();
   const auto route_planner = getRoutePlanner(state_machine);
-  
+
+  if (waypoints_.size() > 1) {
+    // A search window, as used by merge: the robot is moved to the window's
+    // middle vertex (the initial guess) and localizes along the window itself.
+    std::list<uint64_t> seq;
+    const auto path = route_planner->path(waypoints_.front(), VertexId::List{waypoints_.back()}, seq);
+    const auto guess = *std::next(waypoints_.begin(), waypoints_.size() / 2);
+    const auto it = std::find(path.begin(), path.end(), guess);
+    const unsigned trunk_sid = it != path.end() ? std::distance(path.begin(), it) : path.size() / 2;
+    CLOG(INFO, "mission.state_machine") << "Localizing in a window of " << path.size()
+                                        << " vertices around " << path.at(trunk_sid);
+    tactic->setTrunk(path.at(trunk_sid));
+    tactic->setPath(path, trunk_sid, tactic::EdgeTransform(true), false);
+    return;
+  }
+
+  // a single waypoint: search along the route from the current estimate to it
+  const auto persistent_loc = tactic->getPersistentLoc();
   auto path =
       route_planner->path(persistent_loc.v, waypoints_, waypoint_seq_);
   tactic->setPath(path, 0, persistent_loc.T, false);

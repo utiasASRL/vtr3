@@ -1,60 +1,147 @@
 # vtr_gui
 
-This package builds the GUI interface (both frontend and backend) for the VT&R3 system.
-The GUI interface provides the ability to manage goals (TEACH, REPEAT, IDLE), as well the as ability to view and modify the pose graph and other localization actions.
+The VT&R3 mission console: a web page for watching robots on the pose graph and
+building their mission plans, for one robot or several.
 
-## Table of Contents
+## How it fits together
 
-- [vtr_gui](#vtr_gui)
-  - [Table of Contents](#table-of-contents)
-  - [User Interface (see vtr3.yaml)](#user-interface-see-vtr3yaml)
-    - [Goal Panel](#goal-panel)
-    - [Graph Map](#graph-map)
-    - [Action Menu](#action-menu)
-  - [System Structure](#system-structure)
+Every robot runs one `robot_bridge`, in the navigator's namespace. It talks only
+to its own navigator over ROS and serves, on port 5200:
 
-## User Interface (see vtr3.yaml)
+- the console itself,
+- the satellite background tiles (proxied from Google and cached under `$VTRTEMP/gui_tile_cache`),
+- `/fleet`, the fleet config (`$VTRSRC/config/fleet.yaml`),
+- a Socket.IO connection that pushes the robot's state and accepts its commands.
 
-To launch the user interface, in 3 terminals:
+The browser connects to each robot it monitors, and the GUI needs no ROS traffic
+between robots. One robot is just the one-entry case.
+
+The robot whose address you open is the *primary* robot. The map shows its pose
+graph, and it can't be removed from the console. Graphs are matched by folder name,
+because each robot keeps its own copy under its own root. A robot on a graph with
+another name, or with no graph, appears greyed out with its status and its graph's
+name. The console sends it no commands, and the Pose Graph header warns about the
+mismatch.
 
 ```bash
-ros2 run vtr_gui web_server  --ros-args -r __ns:=/vtr
-ros2 run vtr_gui socket_server  --ros-args -r __ns:=/vtr
-ros2 run vtr_gui socket_client  --ros-args -r __ns:=/vtr
+ros2 run vtr_gui robot_bridge --ros-args -r __ns:=/vtr                 # single robot
+ros2 run vtr_gui robot_bridge --ros-args -r __ns:=/prof_plum/vtr \
+  -r action_dependency:=/action_dependency                             # one of several robots
 ```
 
-Then go to [localhost:5200](http://localhost:5200)
+Open `http://<robot>:5200/` for that robot, or
+`http://<robot>:5200/?robots=prof-plum,mr-green` to monitor several. Robots can
+also be added and removed in the console, and the address bar keeps the list.
+Add `&view=plans` to open on the full plans instead of the robot cards.
 
-The GUI consists of 3 major components: the goal panel, the graph map, and the action menu.
+Robots that share ADG events must have `action_dependency` remapped to one
+global topic, on both the navigator and the bridge (`vtr_hunters.launch.py` and
+the hunter launch files do this).
 
-### Goal Panel
+### Fleet config
 
-The goal panel can be used to add 3 goals with the option to set a delay before and after the goal excecution. A form with the goal options will show up after the user clicks on the "+" button.
+`config/fleet.yaml` maps hostnames to a display name, a path colour and the
+robot's ADG id. Robots missing from it still work, with the name they report and
+a spare colour.
 
-- **TEACH:** Add a new teach run by starting a new graph or branching off from the current graph.
-- **REPEAT:** Add a new teach experience, the user can click on the graph map or type in "major:minor" vertex ids to set the waypints to be followed.
-- **IDLE:**: Put the robot into idle state.
+### Satellite tiles without internet
 
-### Graph Map
+The bridge caches every tile it fetches under `$VTRTEMP/gui_tile_cache/<z>/<y>/<x>.jpg`.
+Without internet it serves the cached tiles and blank ones for the rest. To cache a
+site before going out, run this somewhere with internet:
 
-The graph map view projects the locally topological pose graph on top of the Google satellite map. User can zoom in/out to investigate the graph and click on the pose graph to get vertex ids.
+```bash
+ros2 run vtr_gui cache_tiles <lat> <lon> --radius 800 --dry-run   # how many tiles, roughly how big
+ros2 run vtr_gui cache_tiles <lat> <lon> --radius 800
+```
 
-### Action Menu
+It covers a square of twice `--radius` metres for zooms `--min-zoom` to `--max-zoom`
+(12 to 20). Tiles already cached are skipped, so it's safe to run again or to stop it
+part-way. If you run it on a laptop, copy the cache folder to the robot afterwards
+(`rsync -a $VTRTEMP/gui_tile_cache/ robot:<its $VTRTEMP>/gui_tile_cache/`). A
+1.6 km square is about 4700 tiles, or roughly 115 MB.
 
-The funcionality of each button is explaied below:
+### Pose graph selection
 
-- **Graph Selector**: Some actions (merge, set localize position, edit graph) need to first select a subgraph or a vertex from the graph map to operate on. The graph selector is only activated during those actions. Nothing will happen if the graph selector button is clicked without the combination of those actions. There are 3 modes currectly implemented for the graph selector:
-  - **Line Mode**: The line selector has 3 keypoints: start, middle, end. The keypoints are indicated by the arrows in the tool. User can grag on the keypoints to move and select the paths from the graph map. Note that selector forces the sequence of the arrows, which means for the selected path, the vertices are ordered by the breadth first search result of traversing through start, middle, end.
-  - **Circle Mode**: The circle selector is shown as resizable circle in the graph map, the region covered by the circle will be selected.
-  - **Point Mode**: The point selector is shown as a little circle icon pined on the pose graph. The point selected will always pin to its nearest neibour in the pose graph when being moved around on the map.
-- **Merge Tool**: The merge tool is used for adding loop closure during TEACH. MERGE can only be triggered during TEACH and a search region must be selected by the graph selector to search for loop closure candiates. Clicking on the poped-up checkmark will trigger the merge candiate search. When a valid candidate (a SINGLE vertex) is found, a flashing green arrow will appear in the grpah map. Clicking the flashing green arrow (loop closing point candidate) will confirm the loop closure and trigger graph relaxation. The default graph selector for MERGE is the line selector, but the user can switch to other selector modes.
-- **Set Localize Position**: this action is used for the purpose of placing the robot (yellow arrow) to a new place in the map, thus the VT&R2 system will try to localize against the new position at the beginning of the next run. The graph selector mode is forced to be point selector in this case. Clicking on the poped-up checkmark will place the robot in the selected position.
-- **Force Relocalization**: this button is for the purpose of forcing relocalization during REPEAT, when localization is bad but certain, or if bad VO takes us off path.
-- **Move Graph**: Clicking on this button will pop up a tool to move around and roate the pose graph. One the poped-up checkmark is clicked, the new postion and orientation of the pose graph will be logged in server (can't be undone).
-- **Show Run Colors:** Show different runs in different colors.
-- **Show Edge Weights:** Color the edges of the pose graph by its associated uncertainty.
-- **Edit Pose Graph (Incomplete Development):**: 3 buttons will be poped-up with the ability to perform simple modifications on the pose graph (add junction, delete path, confirm). Adding junction will split the a run into 2 runs, delete path will delete a whole selected run. Hitting confirm will permanately change the graph (chunk files and graph protos), othweise the modifications will only be shown in the GUI.
+The navigator runs under a lifecycle node, `<namespace>/navigator_manager`
+(`vtr_navigation/navigator_manager.hpp`):
 
-## System Structure
+| Transition | Effect |
+|---|---|
+| configure | loads the pose graph in its `data_dir` parameter (a new one if `start_new_graph`) |
+| activate / deactivate | turns sensor input on and off |
+| cleanup | unloads the graph, which saves it |
 
-TODO
+The console's **Pose graphs…** dialog, also opened from the graph chip on each
+robot, lists the primary robot's graph folders under its bridge's `graph_root`
+(default `$VTRTEMP`). A folder counts as a pose graph if it contains a `graph`
+folder. The primary's current graph is selected to start with. On each other
+robot the dialog picks the folder with the same path, or failing that the same
+name. It warns about robots that have no such graph, and doesn't load on them. The
+dialog can also unload, or start a new graph in a new folder.
+
+The online launch files start the navigator with no graph, and you choose one in
+the console. The offline ones still load their `data_dir` at start-up.
+
+The same works from the command line, e.g.
+`ros2 param set /vtr/navigator_manager data_dir <folder>` then
+`ros2 lifecycle set /vtr/navigator_manager configure` and `activate`.
+
+## What the console does
+
+- **Robot cards** (the default view) show each robot's state, where it is and
+  its current or next goal, with Begin all, Pause all and Clear all for the fleet.
+- **Plan Robots** opens one lane per robot: the goal queue with finished goals
+  above it, and an *Add a goal* row for teach, repeat, localize (a vertex plus a
+  search window), select controller, emit event and wait for event. New goals
+  wait for Begin. Waypoints can be typed, picked on the map, or given by
+  waypoint name. A localize goal holds once localized; its ✓ ends it as a success.
+- **ADG events** have a colour and shape each. Emit event picks an unused hash
+  itself, and Wait for event chooses among the events in the plans by symbol.
+  The symbol shows on every Emit and Wait for that uses it, and fills in once the
+  event is published.
+- **Merge** during a teach: pick a guess and a window on the map. The proposal
+  updates live as the robot drives, then Accept closes the loop or Reject keeps
+  teaching. **Finish** ends the teach without a closure.
+- **Name waypoints** on the pose graph header names a vertex on every connected
+  robot's graph.
+- **Set Corridor Width** on the pose graph header sets how far robots may stray from the
+  taught path, either side, on a window of vertices around a clicked vertex (as for
+  localize) or on the whole graph. The map previews the selection at the new width. The
+  navigator supports 0.2, 0.5, 1.0, 1.5, 2.0, 2.5 and 10 m, so a typed width snaps to the
+  nearest. Apply sets it on every connected robot's copy of the graph.
+- **Move Graph** aligns the pose graph with the satellite map by hand. Apply gives
+  every robot on the graph the same absolute position, rotation and scale (the shown
+  graph's plus the move), so copies that drifted apart line up again. It warns when a
+  robot's copy is aligned differently, and Apply works then even with no move.
+
+Not ported from the previous GUI yet: force add vertex.
+
+## Developing without a robot
+
+The quickest start is the two-robot dev session, then open
+http://localhost:5290/?robots=localhost:5290,localhost:5291:
+
+```bash
+tmuxp load $VTRSRC/launch/dev_fake_two_robots.launch.yaml
+```
+
+It runs on its own ROS domain and on ports 5290/5291, with names and colours from
+`config/fleet_dev.yaml`, so it doesn't interfere with a real navigator on the same
+machine.
+
+`fake_navigator` offers the navigator's GUI-facing topics and services on a small
+synthetic graph and simulates mission commands:
+
+```bash
+ros2 run vtr_gui fake_navigator --ros-args -r __ns:=/prof_plum/vtr -r action_dependency:=/action_dependency -p start_vertex:=0-0
+ros2 run vtr_gui robot_bridge   --ros-args -r __ns:=/prof_plum/vtr -r action_dependency:=/action_dependency -p port:=5200
+```
+
+Run a second pair with another namespace, start vertex (for example `1-0`) and
+port (`5201`). To try a graph mismatch, give one pair a different
+`-p graph_name:=/any/path/other_graph/graph`. Then open `http://localhost:5200/?robots=localhost:5200,localhost:5201`.
+A host with a port in it is used as is, so both bridges can share one machine.
+
+The front end lives in `vtr_gui/vtr-gui/src/console` and is built with Vite;
+`colcon build --packages-select vtr_gui` rebuilds it.

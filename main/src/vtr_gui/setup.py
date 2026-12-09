@@ -64,14 +64,9 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'setup_server = vtr_gui.setup_server:main',
-            'web_server = vtr_gui.web_server:main',
-            'socket_server = vtr_gui.socket_server:main',
-            'socket_client = vtr_gui.socket_client:main',
-            'multi_robot_web_server = vtr_gui.multi_robot_web_server:main',
-            'multi_robot_socket_server = vtr_gui.multi_robot_socket_server:main',
-            'multi_robot_socket_client = vtr_gui.multi_robot_socket_client:main',
-            'setup_client = vtr_gui.setup_client:main',
+            'robot_bridge = vtr_gui.robot_bridge:main',
+            'fake_navigator = vtr_gui.fake_navigator:main',
+            'cache_tiles = vtr_gui.cache_tiles:main',
         ],
     },
     cmdclass={

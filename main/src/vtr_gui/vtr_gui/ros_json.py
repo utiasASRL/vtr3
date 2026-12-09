@@ -1,0 +1,202 @@
+# Copyright 2025, Autonomous Space Robotics Lab (ASRL)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Conversions between VT&R3 ROS messages and the JSON the web GUI uses.
+
+Vertex ids are sent as plain numbers (run << 32 | minor); they stay exact in
+JavaScript while run ids are below 2**21.
+"""
+
+from vtr_navigation_msgs.msg import AnnotateRoute, GoalHandle, MissionCommand, MoveGraph, ServerState, UpdateWaypoint
+
+GOAL_TYPES = {
+    GoalHandle.IDLE: "idle",
+    GoalHandle.TEACH: "teach",
+    GoalHandle.REPEAT: "repeat",
+    GoalHandle.LOCALIZE: "localize",
+    GoalHandle.SELECT_CONTROLLER: "select",
+    GoalHandle.PAUSE: "pause",
+    GoalHandle.WAIT_FOR_DEPENDENCY: "wait",
+    GoalHandle.PUBLISH_DEPENDENCY: "publish",
+}
+GOAL_TYPE_IDS = {v: k for k, v in GOAL_TYPES.items()}
+
+SERVER_STATES = {
+    ServerState.EMPTY: "EMPTY",
+    ServerState.PROCESSING: "PROCESSING",
+    ServerState.PENDING_PAUSE: "PENDING_PAUSE",
+    ServerState.PAUSED: "PAUSED",
+    ServerState.CRASHED: "CRASHED",
+}
+GOAL_STATES = {
+    ServerState.EMPTY: "EMPTY",
+    ServerState.STARTING: "STARTING",
+    ServerState.RUNNING: "RUNNING",
+    ServerState.FINISHING: "FINISHING",
+}
+
+
+def vertex_from_ros(v):
+    return {"id": int(v.id), "neighbors": [int(n) for n in v.neighbors], "lng": v.lng, "lat": v.lat,
+            "theta": v.theta, "type": int(v.type), "name": v.name}
+
+
+def route_from_ros(r):
+    return {"ids": [int(i) for i in r.ids], "type": int(r.type)}
+
+
+def graph_state_from_ros(g):
+    return {
+        "name": g.name,
+        "root_vid": int(g.root_vid),
+        "vertices": [vertex_from_ros(v) for v in g.vertices],
+        "fixed_routes": [route_from_ros(r) for r in g.fixed_routes],
+        "active_routes": [route_from_ros(r) for r in g.active_routes],
+    }
+
+
+def graph_update_from_ros(u):
+    return {"vertex_from": vertex_from_ros(u.vertex_from), "vertex_to": vertex_from_ros(u.vertex_to)}
+
+
+def robot_state_from_ros(s):
+    return {
+        "valid": s.valid, "lng": s.lng, "lat": s.lat, "theta": s.theta, "localized": s.localized,
+        "index": int(s.index),
+        "target_valid": s.target_valid, "target_lng": s.target_lng, "target_lat": s.target_lat,
+        "target_theta": s.target_theta, "target_localized": s.target_localized,
+    }
+
+
+def map_info_from_ros(m):
+    return {"set": m.set, "root_vid": int(m.root_vid), "lat": m.lat, "lng": m.lng, "theta": m.theta, "scale": m.scale}
+
+
+def dependency_from_ros(d):
+    return {"robot_id": int(d.robot_id), "hash": int(d.event_hash)}
+
+
+def goal_handle_from_ros(gh):
+    return {
+        "id": [int(x) for x in gh.id],
+        "type": GOAL_TYPES.get(gh.type, "unknown"),
+        "pause_before": gh.pause_before / 1000.0,
+        "pause_after": gh.pause_after / 1000.0,
+        "waypoints": [int(x) for x in gh.waypoints],
+        "controller": gh.controller_name,
+        "dependency": dependency_from_ros(gh.dependency),
+    }
+
+
+def server_state_from_ros(s):
+    return {
+        "server_state": SERVER_STATES.get(s.server_state, "UNKNOWN"),
+        "current_goal_id": [int(x) for x in s.current_goal_id],
+        "current_goal_state": GOAL_STATES.get(s.current_goal_state, "UNKNOWN"),
+        "goals": [goal_handle_from_ros(g) for g in s.goals],
+    }
+
+
+# ---------------------------------------------------------------- browser -> ROS
+def add_goal_to_ros(data):
+    """{type, waypoints?, pause_before?, pause_after? (s), controller?, dependency?: {robot_id, hash}}"""
+    if data.get("type") not in GOAL_TYPE_IDS:
+        raise ValueError(f"unknown goal type {data.get('type')!r}")
+    cmd = MissionCommand()
+    cmd.type = MissionCommand.ADD_GOAL
+    gh = cmd.goal_handle
+    gh.type = GOAL_TYPE_IDS[data["type"]]
+    gh.pause_before = int(float(data.get("pause_before", 0)) * 1000)
+    gh.pause_after = int(float(data.get("pause_after", 0)) * 1000)
+    gh.waypoints = [int(v) for v in data.get("waypoints", [])]
+    gh.controller_name = str(data.get("controller", ""))
+    dep = data.get("dependency") or {}
+    gh.dependency.robot_id = int(dep.get("robot_id", 0))
+    gh.dependency.event_hash = int(dep.get("hash", 0))
+    return cmd
+
+
+def cancel_goal_to_ros(data):
+    """{id: [16 bytes]}; an all-zero id cancels every goal."""
+    cmd = MissionCommand()
+    cmd.type = MissionCommand.CANCEL_GOAL
+    ident = [int(x) for x in data.get("id", [0] * 16)]
+    if len(ident) != 16:
+        raise ValueError("goal id must have 16 bytes")
+    cmd.goal_handle.id = ident
+    return cmd
+
+
+def simple_command(kind, **fields):
+    cmd = MissionCommand()
+    cmd.type = kind
+    for k, v in fields.items():
+        setattr(cmd, k, v)
+    return cmd
+
+
+def update_waypoint_to_ros(data):
+    """{vertex_id, name} adds or renames; {vertex_id, remove: true} removes."""
+    msg = UpdateWaypoint()
+    msg.vertex_id = int(data["vertex_id"])
+    if data.get("remove"):
+        msg.type = UpdateWaypoint.REMOVE
+        msg.name = ""
+    else:
+        msg.type = UpdateWaypoint.ADD
+        msg.name = str(data.get("name", ""))
+    return msg
+
+
+# corridor types the navigator knows: 0..5 are 0.2, 0.5, 1.0, 1.5, 2.0 and 2.5 m either side
+# of the path, anything else 10 m (vtr_pose_graph Path::terrian_type_corridor_width)
+CORRIDOR_TYPES = range(0, 7)
+
+
+def annotate_route_to_ros(data):
+    """{ids: [vertex ids], type: corridor type} sets the corridor width on those vertices."""
+    t = int(data["type"])
+    if t not in CORRIDOR_TYPES:
+        raise ValueError(f"corridor type {t} is not one of 0..6")
+    ids = [int(i) for i in data.get("ids", [])]
+    if not ids:
+        raise ValueError("no vertices to set the corridor on")
+    msg = AnnotateRoute()
+    msg.type = t
+    msg.ids = ids
+    return msg
+
+
+def move_graph_to_ros(target, current):
+    """Console sends the alignment it wants, {lat, lng, theta, scale}: where the root vertex
+    goes (degrees), the rotation about it (radians, counter-clockwise) and the scale. The
+    navigator's MoveGraph applies a change on top of its current alignment, so this sends the
+    difference from `current` (the navigator's map_info). Every robot then ends up aligned the
+    same way, even if their copies had drifted apart."""
+    try:
+        lat, lng = float(target["lat"]), float(target["lng"])
+        theta, scale = float(target["theta"]), float(target["scale"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("move_graph needs lat, lng, theta and scale")
+    if not scale > 0:
+        raise ValueError("scale must be positive")
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise ValueError("lat/lng out of range")
+    if not current or not current.get("set"):
+        raise ValueError("the graph has no map alignment yet")
+    msg = MoveGraph()
+    msg.lat = lat - current["lat"]
+    msg.lng = lng - current["lng"]
+    msg.theta = theta - current["theta"]
+    msg.scale = scale / current["scale"]
+    return msg

@@ -46,3 +46,4 @@ class BaseState : public StateInterface {
 #include "vtr_mission_planning/state_machine/states/localize.hpp"
 #include "vtr_mission_planning/state_machine/states/controller_switch.hpp"
 #include "vtr_mission_planning/state_machine/states/pause.hpp"
+#include "vtr_mission_planning/state_machine/states/publish_dependency.hpp"

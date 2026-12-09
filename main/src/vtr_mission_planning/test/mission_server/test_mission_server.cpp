@@ -109,6 +109,36 @@ TEST_F(MissionServerTest, pause) {
   mission_server->cancelGoal(gh2);
 }
 
+TEST_F(MissionServerTest, cancel_all_during_goal_allows_new_goals) {
+  mission_server->start(state_machine);
+  const auto new_goals = [&] {
+    int n = 0;
+    for (const auto& e : state_machine->eventsSoFar()) n += e->action == Action::NewGoal;
+    return n;
+  };
+  // start a goal
+  TestGoalHandle gh(1, GoalTarget::Teach);
+  mission_server->addGoal(gh);
+  mission_server->beginGoals();
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(new_goals(), 1);
+
+  // cancel everything (id 0 is the invalid id) while it runs
+  mission_server->cancelGoal(TestGoalHandle(0));
+  EXPECT_FALSE(mission_server->hasGoal(1));
+  const auto events = state_machine->eventsSoFar();
+  ASSERT_FALSE(events.empty());
+  EXPECT_EQ(events.back()->action, Action::Reset);
+
+  // the server must be idle again, so a new goal starts once begun
+  TestGoalHandle gh2(2, GoalTarget::Repeat);
+  mission_server->addGoal(gh2);
+  mission_server->beginGoals();
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(new_goals(), 2);
+  mission_server->cancelGoal(gh2);
+}
+
 int main(int argc, char** argv) {
   configureLogging("", true);
   testing::InitGoogleTest(&argc, argv);
