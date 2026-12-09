@@ -143,4 +143,5 @@ port (`5201`). To try a graph mismatch, give one pair a different
 `-p graph_name:=/any/path/other_graph/graph`. Then open `http://localhost:5200/?robots=localhost:5200,localhost:5201`.
 A host with a port in it is used as is, so both bridges can share one machine.
 
-The front end lives in `vtr_gui/vtr-gui/src/console`; `colcon build --packages-select vtr_gui` rebuilds it.
+The front end lives in `vtr_gui/vtr-gui/src/console` and is built with Vite;
+`colcon build --packages-select vtr_gui` rebuilds it.
