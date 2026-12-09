@@ -6,7 +6,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/../vtr_common/vtr_include.cmake")
 
 ## Find dependencies
 find_package(ament_cmake REQUIRED)
-find_package(ament_cmake_python REQUIRED)
 
 find_package(PROJ REQUIRED)
 
@@ -151,19 +150,6 @@ install(
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
   INCLUDES DESTINATION include
-)
-
-# Python Package
-ament_python_install_package(${PROJECT_NAME})
-
-# Python Scripts
-file(
-  GLOB_RECURSE PYTHON_SCRIPTS
-  scripts/*.py
-)
-install(
-  PROGRAMS ${PYTHON_SCRIPTS}
-  DESTINATION lib/${PROJECT_NAME}
 )
 
 # Install launch files.

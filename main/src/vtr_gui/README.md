@@ -115,8 +115,7 @@ The same works from the command line, e.g.
   graph's plus the move), so copies that drifted apart line up again. It warns when a
   robot's copy is aligned differently, and Apply works then even with no move.
 
-Not ported from the previous GUI yet: annotate route, force add
-vertex, run colours and edge weights, and the task queue view.
+Not ported from the previous GUI yet: force add vertex.
 
 ## Developing without a robot
 
