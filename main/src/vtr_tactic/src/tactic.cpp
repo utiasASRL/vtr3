@@ -81,7 +81,7 @@ auto Tactic::lockPipeline() -> TacticInterface::PipelineLock {
 }
 
 void Tactic::setPipeline(const PipelineMode& pipeline_mode) {
-  CLOG(INFO, "tactic") << "Setting pipasdasddeline mode to " << pipeline_mode;
+  CLOG(INFO, "tactic") << "Setting pipeline mode to " << pipeline_mode;
   pipeline_mode_ = pipeline_mode;
 }
 
