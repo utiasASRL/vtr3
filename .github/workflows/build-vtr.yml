@@ -3,9 +3,15 @@ on:
   push:
     branches:
       - main
+    paths:
+      - main/**
+      - Dockerfile
   pull_request:
     branches:
       - main
+    paths:
+      - main/**
+      - Dockerfile
 jobs:
   build:
     runs-on: ubuntu-latest
