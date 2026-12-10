@@ -103,16 +103,23 @@ private:
 };
 
 
+/** \brief Problem terms shared by every follower MPC: track the leader's predicted
+ * poses while keeping the separation within [distance - distance_margin,
+ * distance + distance_margin]. */
+struct FollowerTerms {
+  std::vector<DM> leader_reference_poses;
+  double distance = 0.5;
+  double distance_margin = 1.0;
+  double Q_dist = 1.0;
+};
+
+
 class CasadiUnicycleMPCFollower : public CasadiMPC {
 public:
   PTR_TYPEDEFS(CasadiUnicycleMPCFollower);
 
-  struct Config : public CasadiUnicycleMPC::Config {
+  struct Config : public CasadiUnicycleMPC::Config, public FollowerTerms {
     PTR_TYPEDEFS(Config);
-    std::vector<DM> leader_reference_poses;
-    double distance = 0.5;
-    double distance_margin = 1.0;
-    double Q_dist = 1.0;
 
     Config(const int nStates=3, const int nControl=2, const int N=15, const double DT=0.25)
         : CasadiUnicycleMPC::Config(nStates, nControl, N, DT) {
@@ -182,13 +189,8 @@ public:
   PTR_TYPEDEFS(CasadiBicycleMPCFollower);
   
 
-  struct Config : public CasadiBicycleMPC::Config {
+  struct Config : public CasadiBicycleMPC::Config, public FollowerTerms {
     PTR_TYPEDEFS(Config);
-    
-    std::vector<DM> leader_reference_poses;
-    double distance = 0.5;
-    double distance_margin = 1.0;
-    double Q_dist = 1.0;
 
     Config(const int nStates=3, const int nControl=2, const int N=15, const double DT=0.25)
         : CasadiBicycleMPC::Config(nStates, nControl, N, DT) {

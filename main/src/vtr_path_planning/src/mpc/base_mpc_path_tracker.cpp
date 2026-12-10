@@ -53,7 +53,6 @@ auto BaseMPCPathTracker::Config::loadConfig(BaseMPCPathTracker::Config::Ptr conf
   config->robot_linear_velocity_scale = node->declare_parameter<double>(prefix + ".mpc.robot_linear_velocity_scale", config->robot_linear_velocity_scale);
   config->robot_angular_velocity_scale = node->declare_parameter<double>(prefix + ".mpc.robot_angular_velocity_scale", config->robot_angular_velocity_scale);
   config->repeat_flipped = node->declare_parameter<bool>(prefix + ".mpc.repeat_flipped", config->repeat_flipped);
-  config->alpha = node->declare_parameter<float>(prefix + ".mpc.alpha", config->alpha);
 }
 
 // Subclasses must implement their own Config::fromROS.
@@ -165,7 +164,7 @@ auto BaseMPCPathTracker::computeCommand_(RobotState& robot_state) -> Command {
   auto segment_info = findRobotSegmentInfo(T_w_p * T_p_r_extp, chain);
 
   auto dir = segment_info.dir;
-  double state_p = segment_info.start_p;
+  double state_p = segment_info.state_p;
   bool isReverse = (dir == tactic::Direction::Backward);
   bool dir_switch = segment_info.direction_switch;
 
@@ -226,7 +225,17 @@ auto BaseMPCPathTracker::computeCommand_(RobotState& robot_state) -> Command {
     return Command();
   }
 
+  std::vector<std::pair<tactic::Timestamp, lgmath::se3::Transformation>> mpc_references;
+  mpc_references.push_back(std::make_pair(stamp, T_w_p*T_p_r));
+  mpc_references.push_back(std::make_pair(curr_time, T_w_p*T_p_r_extp));
+
+  for (size_t i = 0; i < mpcConfig->reference_poses.size(); i++) {
+    const auto& pose_i = mpcConfig->reference_poses[i].get_elements(); 
+    CLOG(DEBUG, "cbit.control") << "Rolled out reference poses " << pose_i;
+    mpc_references.push_back(std::make_pair(curr_time + (i+1)*mpcConfig->DT*1e9, T_w_p * tf_from_global(pose_i[0], pose_i[1], pose_i[2])));
+  }
   vis_->publishMPCRollout(mpc_poses);
+  vis_->publishStampedReferencePoses(mpc_references);
 
   CLOG(INFO, "cbit.control") << "The linear velocity is:  " << command.linear.x
                              << " The angular vel is: " << command.angular.z;
@@ -238,7 +247,7 @@ void BaseMPCPathTracker::loadMPCPath(CasadiMPC::Config::Ptr mpcConfig, const lgm
                          const lgmath::se3::Transformation& T_p_r_extp,
                          const double state_p,
                          RobotState& robot_state,
-                         const tactic::Timestamp& curr_time) {
+                         const tactic::Timestamp&) {
 
   auto& chain = robot_state.chain.ptr();
   std::vector<double> p_rollout;
@@ -258,42 +267,46 @@ void BaseMPCPathTracker::loadMPCPath(CasadiMPC::Config::Ptr mpcConfig, const lgm
         << "Adding reference pose: " << tf_to_global(T_w_p.inverse() * Tf);
   }
 
-  // Detect end of path and set the corresponding cost weight vector element to zero
-  mpcConfig->cost_weights.clear();
-  mpcConfig->cost_weights.push_back(1.0);
-  auto last_pose = (T_w_p.inverse()*referenceInfo.poses[0]).vec();
-  
+  applyEndOfPathWeights(*mpcConfig, referenceInfo.poses, T_w_p);
+
+  mpcConfig->up_barrier_q  = referenceInfo.barrier_q_max;
+  mpcConfig->low_barrier_q = referenceInfo.barrier_q_min;
+}
+
+void BaseMPCPathTracker::applyEndOfPathWeights(CasadiMPC::Config& mpcConfig,
+                                               const std::vector<lgmath::se3::Transformation>& world_reference_poses,
+                                               const lgmath::se3::Transformation& T_w_p) const {
+  // Detect end of path (consecutive reference poses that stop moving) and lower
+  // the cost weight of the poses past it
+  mpcConfig.cost_weights.clear();
+  mpcConfig.cost_weights.push_back(1.0);
+  auto last_pose = (T_w_p.inverse() * world_reference_poses[0]).vec();
+
   int end_ind = -1;
   auto weighting = 1.0;
-  for (int i = 1; i < mpcConfig->N; i++) {
-    auto curr_pose = (T_w_p.inverse() * referenceInfo.poses[i]).vec();
+  for (int i = 1; i < mpcConfig.N; i++) {
+    auto curr_pose = (T_w_p.inverse() * world_reference_poses[i]).vec();
     auto dist = (curr_pose - last_pose).norm();
     if (end_ind < 0 && dist < base_config_->end_of_path_distance_threshold) {
       end_ind = i-1;
-      weighting = (float)  1.0 / (mpcConfig->N - end_ind);
+      weighting = (float)  1.0 / (mpcConfig.N - end_ind);
       CLOG(DEBUG, "cbit.control") << "Detected end of path. Setting cost of EoP poses to: " << weighting;
     }
     else if (end_ind >= 0 && dist > base_config_->end_of_path_distance_threshold) {
       weighting = 1.0;
       for (int j = 0; j < i; j++) {
-        mpcConfig->cost_weights[j] = weighting;
+        mpcConfig.cost_weights[j] = weighting;
       }
       end_ind = -1;
       CLOG(DEBUG, "cbit.control") << "False end of path. Setting cost of EoP poses to: " << weighting;
     }
 
-    mpcConfig->cost_weights.push_back(weighting);
+    mpcConfig.cost_weights.push_back(weighting);
     last_pose = curr_pose;
   }
 
-  vis_->publishReferencePoses(referenceInfo.poses, curr_time);
-  vis_->publishLocalReferencePoses(local_reference_poses, curr_time);
-
   if (end_ind == 0)
     end_ind = 1;
-  mpcConfig->eop_index = end_ind;
-
-  mpcConfig->up_barrier_q  = referenceInfo.barrier_q_max;
-  mpcConfig->low_barrier_q = referenceInfo.barrier_q_min;
+  mpcConfig.eop_index = end_ind;
 }
 }  // namespace vtr::path_planning
