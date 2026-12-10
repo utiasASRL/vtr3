@@ -44,6 +44,10 @@ class LidarPipeline : public tactic::BasePipeline {
     double submap_translation_threshold = 0.0;  // in meters
     double submap_rotation_threshold = 0.0;     // in degrees
 
+    // Time above which the localization ICP module will be skipped. (in ms)
+    // For lidar running at 10 Hz, a good choice is < 50 ms to allow both odometry and localization to run
+    float target_loc_time = std::numeric_limits<float>::max();
+
     bool save_raw_point_cloud = false;
     bool save_nn_point_cloud = false;
 
@@ -108,6 +112,10 @@ class LidarPipeline : public tactic::BasePipeline {
   std::shared_ptr<int64_t> timestamp_prior_;
   std::shared_ptr<Eigen::Matrix<double, 6, 1>> w_m_r_in_r_odo_prior_;
   std::shared_ptr<Eigen::Matrix<double, 12, 12>> cov_prior_;
+
+  // Groundtruth stuff
+  std::shared_ptr<lgmath::se3::Transformation> T_s_world_gt_prev_;
+  std::shared_ptr<Eigen::Matrix<double, 6, 1>> v_s_gt_prev_;
 
   /// localization cached data
   /** \brief Current submap for localization */

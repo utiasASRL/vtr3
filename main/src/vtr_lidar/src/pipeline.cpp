@@ -38,7 +38,9 @@ auto LidarPipeline::Config::fromROS(const rclcpp::Node::SharedPtr &node,
   // submap creation thresholds
   config->submap_translation_threshold = node->declare_parameter<double>(param_prefix + ".submap_translation_threshold", config->submap_translation_threshold);
   config->submap_rotation_threshold = node->declare_parameter<double>(param_prefix + ".submap_rotation_threshold", config->submap_rotation_threshold);
-  
+  config->target_loc_time = node->declare_parameter<float>(param_prefix + ".target_loc_time", config->target_loc_time);
+
+
   config->save_raw_point_cloud = node->declare_parameter<bool>(param_prefix + ".save_raw_point_cloud", config->save_raw_point_cloud);
   config->save_nn_point_cloud = node->declare_parameter<bool>(param_prefix + ".save_nn_point_cloud", config->save_nn_point_cloud);
   // clang-format on
@@ -83,6 +85,9 @@ void LidarPipeline::reset() {
   cov_prior_ = nullptr;
   timestamp_prior_ = nullptr;
 
+  T_s_world_gt_prev_ = nullptr;
+  v_s_gt_prev_ = nullptr;
+
   // localization cached data
   submap_loc_ = nullptr;
 }
@@ -114,6 +119,9 @@ void LidarPipeline::runOdometry_(const QueryCache::Ptr &qdata0,
     qdata->cov_prior = cov_prior_;
     qdata->timestamp_prior = timestamp_prior_;
 
+    // Groundtruth stuff
+    qdata->T_s_world_gt_prev = T_s_world_gt_prev_;
+    qdata->v_s_gt_prev = v_s_gt_prev_;
   }
 
   for (const auto &module : odometry_)
@@ -126,6 +134,8 @@ void LidarPipeline::runOdometry_(const QueryCache::Ptr &qdata0,
     T_r_m_odo_ = qdata->T_r_m_odo.ptr();
     w_m_r_in_r_odo_ = qdata->w_m_r_in_r_odo.ptr();
     T_r_m_odo_prior_ = qdata->T_r_m_odo_prior.ptr();
+    T_s_world_gt_prev_ = qdata->T_s_world_gt_prev.ptr();
+    v_s_gt_prev_ = qdata->v_s_gt_prev.ptr();
     timestamp_prior_ = qdata->timestamp_prior.ptr();
     w_m_r_in_r_odo_prior_ = qdata->w_m_r_in_r_odo_prior.ptr();
     cov_prior_ = qdata->cov_prior.ptr();
@@ -137,6 +147,11 @@ void LidarPipeline::runLocalization_(const QueryCache::Ptr &qdata0,
                                      const Graph::Ptr &graph,
                                      const TaskExecutor::Ptr &executor) {
   auto qdata = std::dynamic_pointer_cast<LidarQueryCache>(qdata0);
+  if (*qdata->loc_time > config_->target_loc_time && *qdata->pipeline_mode == tactic::PipelineMode::RepeatFollow) {
+    CLOG(WARNING, "lidar.pipeline") << "Skipping localization to save on compute EMA=" << *qdata->loc_time;
+    return;
+  }
+
 
   // set the current map for localization
   if (submap_loc_ != nullptr) qdata->submap_loc = submap_loc_;

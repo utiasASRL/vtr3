@@ -24,6 +24,8 @@ import requests
 from requests.exceptions import RequestException
 from PIL import Image
 
+from ament_index_python.packages import get_package_share_directory
+
 from vtr_navigation.vtr_ui_builder import build_remote
 
 ## Config the web server
@@ -38,7 +40,9 @@ fm = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 hd.setFormatter(fm)
 logger.addHandler(hd)
 
-app = flask.Flask(__name__, static_folder="vtr-gui/build", template_folder="vtr-gui/build", static_url_path="")
+build_folder = os.path.join(get_package_share_directory("vtr_gui"), "vtr_gui/vtr-gui/build")
+
+app = flask.Flask(__name__, static_folder=build_folder, template_folder=build_folder, static_url_path="")
 app.config['DEBUG'] = False
 app.config['CACHE'] = True
 app.config['CACHE_PATH'] = osp.abspath(osp.join(osp.dirname(__file__), 'cache'))
@@ -46,6 +50,8 @@ app.secret_key = 'asecretekey'
 
 app.logger.setLevel(logging.ERROR)
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
+
+internet = True
 
 
 @app.route("/")
@@ -67,10 +73,14 @@ def get_tile(s, x, y, z):
   fname = x + '.jpg'
   fdir = osp.join(app.config['CACHE_PATH'], 'tile', z, y)
   fpath = osp.join(fdir, fname)
+  global internet
 
   if app.config['CACHE'] and osp.isfile(fpath):
     logger.debug(f"Using cached tile {x},{y},{z}")
     return flask.send_from_directory(fdir, fname, max_age=60 * 60 * 24 * 30)
+
+  if not internet:
+    return flask.send_from_directory(get_package_share_directory("vtr_gui"), "blank_tile.jpg", max_age=60 * 60 * 24 * 30)
 
   headers = {'Accept': 'image/webp,image/*,*/*;q=0.8', 'User-Agent': flask.request.user_agent.string}
   # Google Map service
@@ -81,8 +91,9 @@ def get_tile(s, x, y, z):
   try:
     res = requests.get(url, headers=headers, verify=False)
   except RequestException as e:
-    logger.error(f'Error loading tile {x},{y},{z}: {e}')
-    flask.abort(500)
+    logger.error(f'Error loading tile {x},{y},{z}: {e}. Sending blank')
+    internet = False
+    return flask.send_from_directory(get_package_share_directory("vtr_gui"), "blank_tile.jpg", max_age=60 * 60 * 24 * 30)
 
   if not res.ok:
     logger.error(f"Tile {x},{y},{z} did not exist on server")
@@ -140,6 +151,11 @@ def get_task_queue_state():
 def get_map_info():
   map_info = build_remote().get_map_info()
   return flask.jsonify(map_info)
+
+@app.route('/vtr/additional_data')
+def get_additional_data():
+  # No additional data for single robot, but keep the endpoint for compatibility
+  return flask.jsonify(None)
 
 def main():
   logger.info("Launching the web server.")
