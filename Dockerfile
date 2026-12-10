@@ -1,4 +1,4 @@
-FROM nvidia/cuda:11.7.1-cudnn8-devel-ubuntu22.04
+FROM nvidia/cuda:11.8.0-devel-ubuntu22.04
 
 CMD ["/bin/bash"]
 
@@ -9,7 +9,6 @@ CMD ["/bin/bash"]
 #   --build-arg USERNAME=$(whoami) \
 #   --build-arg HOMEDIR=${HOME} \
 #   --build-arg CUDA_ARCH=${nvidia-smi --query-gpu=compute_cap --format=csv,noheader} .
-
 ARG GROUPID=0
 ARG USERID=0
 ARG USERNAME=root
@@ -20,7 +19,7 @@ RUN if [ ${GROUPID} -ne 0 ]; then addgroup --gid ${GROUPID} ${USERNAME}; fi \
   && if [ ${USERID} -ne 0 ]; then adduser --disabled-password --gecos '' --uid ${USERID} --gid ${GROUPID} ${USERNAME}; fi
 
 # Default number of threads for make build
-ARG NUMPROC=1 #12
+ARG NUMPROC=12
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -34,7 +33,10 @@ ENV VTRSRC=${VTRROOT}/src \
   VTRMODELS=${VTRROOT}/models \
   GRIZZLY=${VTRROOT}/grizzly \
   WARTHOG=${VTRROOT}/warthog \
-  VTRUI=${VTRSRC}/main/src/vtr_gui/vtr_gui/vtr-gui
+  HUNTER=${VTRROOT}/hunter
+
+ENV VTRUI=${VTRSRC}/main/src/vtr_gui/vtr_gui/vtr-gui
+ENV MAKEFLAGS="-j2"
 
 RUN echo "alias build_ui='npm --prefix ${VTRUI} install ${VTRUI}; npm --prefix ${VTRUI} run build'" >> ~/.bashrc
 RUN echo "alias build_vtr='source /opt/ros/humble/setup.bash; cd ${VTRSRC}/main; colcon build --symlink-install'" >> ~/.bashrc
@@ -64,6 +66,8 @@ RUN mkdir -p ${HOMEDIR}/proj && cd ${HOMEDIR}/proj \
   && cmake .. && cmake --build . -j${NUMPROC} --target install
 ENV LD_LIBRARY_PATH=/usr/local/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 
+
+
 ## Install ROS2
 # UTF-8
 RUN apt install -q -y locales \
@@ -78,24 +82,31 @@ RUN curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key  -o
 ## Install VTR specific ROS2 dependencies
 RUN apt update && apt install -q -y \
   ros-humble-xacro \
+  ros-humble-vision-msgs \
   ros-humble-vision-opencv \
   ros-humble-perception-pcl ros-humble-pcl-ros \
-  ros-humble-rmw-cyclonedds-cpp
+  ros-humble-rmw-cyclonedds-cpp \
+  ros-humble-rosbag2-storage-mcap
 
 RUN apt install ros-humble-tf2-tools
 
 ## Install misc dependencies
 RUN apt update && apt install -q -y \
   tmux \
-  nodejs npm protobuf-compiler \
+  protobuf-compiler \
   libboost-all-dev libomp-dev \
   libpcl-dev \
   libcanberra-gtk-module libcanberra-gtk3-module \
   libbluetooth-dev libcwiid-dev \
   python3-colcon-common-extensions \
   virtualenv \
-  texlive-latex-extra \
+  unzip \
   clang-format
+
+## Install Node more recent version
+RUN curl -sL https://deb.nodesource.com/setup_25.x -o /tmp/nodesource_setup.sh
+RUN bash /tmp/nodesource_setup.sh
+RUN apt install nodejs
 
 ## Install python dependencies
 RUN pip3 install \
@@ -118,7 +129,7 @@ RUN apt install wget
 RUN apt install nano
 
 ## sam install opencv 4.10.0
-RUN apt install -q -y libgtk2.0-dev pkg-config libavcodec-dev libavformat-dev libswscale-dev python3-dev python3-numpy libopencv-dev libopencv-contrib-dev
+RUN apt install -q -y libgtk2.0-dev pkg-config libavcodec-dev libavformat-dev libswscale-dev python3-dev python3-numpy
 
 
 RUN mkdir -p ${HOMEDIR}/opencv && cd ${HOMEDIR}/opencv \
@@ -130,7 +141,7 @@ RUN mkdir -p ${HOMEDIR}/opencv_contrib && cd ${HOMEDIR}/opencv_contrib \
 RUN cd ${HOMEDIR}/opencv_contrib && git checkout 4.10.0 
 
 
-RUN apt install -q -y build-essential cmake git libgtk2.0-dev pkg-config libavcodec-dev libavformat-dev libswscale-dev python3-dev python3-numpy libopencv-dev libopencv-contrib-dev
+RUN apt install -q -y build-essential cmake git libgtk2.0-dev pkg-config libavcodec-dev libavformat-dev libswscale-dev python3-dev python3-numpy
 # # generate Makefiles (note that install prefix is customized to: /usr/local/opencv_cuda)
 
 RUN mkdir -p ${HOMEDIR}/opencv/build && cd ${HOMEDIR}/opencv/build \
@@ -163,9 +174,8 @@ RUN mkdir -p ${HOMEDIR}/.matplotcpp && cd ${HOMEDIR}/.matplotcpp \
   
   
 ##Install LibTorch
-RUN curl https://download.pytorch.org/libtorch/cu118/libtorch-cxx11-abi-shared-with-deps-2.0.0%2Bcu118.zip --output libtorch.zip
-RUN unzip libtorch.zip -d /opt/torch
-RUN rm libtorch.zip
+RUN curl -L https://download.pytorch.org/libtorch/cu118/libtorch-cxx11-abi-shared-with-deps-2.0.0%2Bcu118.zip --output libtorch.zip
+RUN unzip libtorch.zip -d /opt/torch && rm /libtorch.zip
 ENV TORCH_LIB=/opt/torch/libtorch
 ENV LD_LIBRARY_PATH=$TORCH_LIB/lib:${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 ENV CMAKE_PREFIX_PATH=$TORCH_LIB:$CMAKE_PREFIX_PATH
@@ -181,9 +191,14 @@ ENV PYTHONPATH=${PYTHONPATH}:/usr/local
 ENV LD_LIBRARY_PATH=/usr/local/casadi:${LD_LIBRARY_PATH}
 
 
-ENV NVIDIA_DRIVER_CAPABILITIES compute,utility,graphics
-
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
 RUN apt install -q -y vim htop
+RUN apt install -y ros-humble-rmw-zenoh-cpp
+
+RUN apt install gosu
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 
 ## Switch to specified user
 USER ${USERID}:${GROUPID}
