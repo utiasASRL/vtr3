@@ -29,12 +29,14 @@
 #include "vtr_lidar/modules/preprocessing/preprocessing_module_v2.hpp"
 
 #include "vtr_lidar/modules/odometry/odometry_icp_module.hpp"
+#include "vtr_lidar/modules/odometry/odometry_icp_batch_module.hpp"
 #include "vtr_lidar/modules/odometry/odometry_gt_module.hpp"
 #include "vtr_lidar/modules/odometry/odometry_map_maintenance_module_v2.hpp"
 #include "vtr_lidar/modules/odometry/vertex_test_module.hpp"
 // #include "vtr_lidar/modules/odometry/sample_module.hpp"
 
 #include "vtr_lidar/modules/localization/localization_icp_module.hpp"
+#include "vtr_lidar/modules/localization/localization_icp_batch_module.hpp"
 #include "vtr_lidar/modules/localization/localization_map_recall_module.hpp"
 
 #include "vtr_lidar/modules/pointmap/dynamic_detection_module.hpp"
