@@ -59,16 +59,19 @@ struct TestTactic : public StateMachine::Tactic {
   /// Called when trying to merge into existing path
   void connectToTrunk(const bool privileged) override {
     LOG(WARNING) << "Connecting to trunk with privileged " << privileged;
+    ++trunk_connections_;
   }
 
   tactic::Localization getPersistentLoc() const override { return loc_; }
-  bool isLocalized() const override { return true; }
+  bool isLocalized() const override { return localized_; }
   bool passedSeqId(const uint64_t&) const override { return true; }
   bool routeCompleted() const override { return true; }
 
   tactic::PipelineMode pipeline_;
   tactic::Localization loc_;
   PipelineMutex mutex_;
+  bool localized_ = true;      ///< what isLocalized() reports
+  int trunk_connections_ = 0;  ///< how many times connectToTrunk was called
 };
 
 struct TestRoutePlanner : public StateMachine::RoutePlanner {

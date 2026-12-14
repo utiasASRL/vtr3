@@ -53,6 +53,32 @@ class StateMachineTest : public Test {
   // clang-format on
 };
 
+/// Start a localize goal on one waypoint, then end it as the GUI does, by cancelling it.
+static int localizeThenEnd(StateMachine::Tactic::Ptr tactic, StateMachine::RoutePlanner::Ptr route_planner,
+                           StateMachine::PathPlanner::Ptr path_planner, StateMachineCallback::Ptr callback,
+                           const bool localized) {
+  const auto test_tactic = std::static_pointer_cast<TestTactic>(tactic);
+  test_tactic->localized_ = localized;
+  // topological localize needs a starting estimate to search from
+  test_tactic->loc_ = tactic::Localization(tactic::VertexId(0, 0));
+  {
+    StateMachine sm(tactic, route_planner, path_planner, callback);
+    sm.handle(Event::StartLocalize({tactic::VertexId(0, 0)}), true);
+    sm.wait();
+    sm.handle(std::make_shared<Event>(Action::EndGoal), true);
+    sm.wait();
+  }
+  return test_tactic->trunk_connections_;
+}
+
+TEST_F(StateMachineTest, localize_ended_after_localizing_connects_to_trunk) {
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, true), 1);
+}
+
+TEST_F(StateMachineTest, localize_cancelled_before_localizing_adds_no_edge) {
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, false), 0);
+}
+
 TEST_F(StateMachineTest, constructor_destructor) {
   StateMachine sm(tactic, route_planner, path_planner, callback);
 }

@@ -61,10 +61,17 @@ void MetricLocalize::onExit(StateMachine &state_machine,
   // Note: This is called *before* we call up the tree, as we destruct from
   // leaves to root
 
+  // The goal ends the same way whether it localized or was cancelled. Only a successful
+  // localization gives a trunk vertex and a transform to it worth an edge; without one the
+  // chain's branch and T_twig_branch are stale or unset, so connecting would add a bogus
+  // edge. Check before setPath, which resets the chain.
   auto tactic = getTactic(state_machine);
-  tactic->connectToTrunk(false);
+  if (tactic->isLocalized())
+    tactic->connectToTrunk(false);
+  else
+    CLOG(WARNING, "mission.state_machine") << "Leaving localize without having localized; not connecting to the graph";
   tactic->setPath(PathType(), 0, tactic::EdgeTransform(true), false);
-  
+
 
   // Recursively call up the inheritance chain until we get to the least common
   // ancestor
