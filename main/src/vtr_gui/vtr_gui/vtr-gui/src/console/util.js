@@ -8,6 +8,14 @@
 const RUN_SHIFT = 2 ** 32;
 
 /** Vertex ids are (run << 32 | minor); bit operators are 32-bit in JS, so use arithmetic. */
+/**
+ * How much larger than 1 CSS px the console draws its text and controls: what used to need
+ * 150 % browser zoom. The panels are scaled with CSS zoom (--ui-scale); the map's tiles and
+ * lines stay at native resolution, and its markers and labels are sized by this instead.
+ */
+export const UI_SCALE = 1.5;
+if (typeof document !== "undefined") document.documentElement.style.setProperty("--ui-scale", String(UI_SCALE));
+
 export const runOf = (id) => Math.floor(id / RUN_SHIFT);
 export const minorOf = (id) => id % RUN_SHIFT;
 export const makeId = (run, minor) => run * RUN_SHIFT + minor;

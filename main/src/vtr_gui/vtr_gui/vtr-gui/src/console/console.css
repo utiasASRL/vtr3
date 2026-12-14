@@ -1,5 +1,6 @@
 /* VT&R3 mission console. Layout: plans (left, collapsible to robot cards) and the pose graph on the satellite map (right). */
 :root {
+  --ui-scale: 1.5;   /* set from UI_SCALE in util.js */
   --bg: #eef1f4;
   --panel: #ffffff;
   --panel-2: #f5f7f9;
@@ -35,7 +36,11 @@ button, input, select { font: inherit; }
 
 .app { box-sizing: border-box; height: 100%; display: grid; grid-template-rows: minmax(0, 1fr); padding: 10px max(12px, env(safe-area-inset-right, 0px)) 10px max(12px, env(safe-area-inset-left, 0px)); }
 .main { display: grid; grid-template-columns: var(--plans-w, 560px) 10px minmax(0, 1fr); min-height: 0; }
-.main.collapsed { grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 10px; }
+.main.collapsed { grid-template-columns: minmax(calc(220px * var(--ui-scale)), calc(270px * var(--ui-scale))) minmax(0, 1fr); gap: 10px; }
+/* Text and controls are drawn --ui-scale times larger. Each piece is zoomed on its own, not the
+   whole page: the layout grid and the splitter stay in real pixels, and the map keeps its
+   tiles sharp (its markers and labels are sized in PoseGraph.jsx and below). */
+.plans, .panel:not(.plans) > .panel-head, .map-toggle, .map-empty, .leaflet-control-container, .modal, .toast { zoom: var(--ui-scale); }
 /* divider between plans and map; drag to resize */
 .splitter { cursor: col-resize; position: relative; touch-action: none; }
 .splitter::after { content: ""; position: absolute; top: 50%; left: 3px; width: 4px; height: 44px; margin-top: -22px; border-radius: 2px; background: var(--line); }
@@ -208,7 +213,7 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .pg-corridor { stroke: #e3261b; stroke-opacity: 0.2; }   /* corridor width, same red as the path */
 .pg-edge-sel { stroke: #ffd400; stroke-opacity: 1; }   /* corridor tool: the path it will change */
 .pg-wp { fill: #ffffff; fill-opacity: 1; stroke: #1b2026; stroke-width: 2; }
-.leaflet-tooltip.pg-wp-label { background: rgba(21, 28, 35, 0.82); color: #fff; border: 0; box-shadow: none; font: 600 16px var(--font-ui); padding: 2px 8px; border-radius: 5px; }
+.leaflet-tooltip.pg-wp-label { background: rgba(21, 28, 35, 0.82); color: #fff; border: 0; box-shadow: none; font: 600 calc(16px * var(--ui-scale)) var(--font-ui); padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale)); border-radius: 5px; }
 /* map overlay toggles, top right of the map */
 .map-toggle { position: absolute; top: 10px; right: 10px; z-index: 800; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 14px; font-weight: 600;
   background: #fff; color: #1b2026; border: 2px solid rgba(0, 0, 0, 0.25); border-radius: 6px; cursor: pointer; background-clip: padding-box; }
@@ -217,11 +222,11 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .map-toggle:not(.on) { color: #6b7580; }
 .map-toggle:hover { background: #f2f4f6; }
 .leaflet-tooltip.pg-wp-label::before { display: none; }
-.leaflet-tooltip.pg-dist { background: rgba(21, 28, 35, 0.78); color: #fff; border: 0; box-shadow: none; font: 11px var(--font-mono); padding: 1px 5px; }
+.leaflet-tooltip.pg-dist { background: rgba(21, 28, 35, 0.78); color: #fff; border: 0; box-shadow: none; font: calc(11px * var(--ui-scale)) var(--font-mono); padding: 1px calc(5px * var(--ui-scale)); }
 .leaflet-tooltip.pg-dist::before { display: none; }
 .pg-robot { overflow: visible; }
 .pg-robot svg { display: block; overflow: visible; }
-.pg-robot-label { position: absolute; left: 30px; top: 7px; white-space: nowrap; font: 600 14px var(--font-ui); background: rgba(255, 255, 255, 0.9); padding: 1px 6px; border-radius: 4px; }
+.pg-robot-label { position: absolute; left: calc(30px * var(--ui-scale)); top: calc(7px * var(--ui-scale)); white-space: nowrap; font: 600 calc(14px * var(--ui-scale)) var(--font-ui); background: rgba(255, 255, 255, 0.9); padding: 1px 6px; border-radius: 4px; }
 .pg-pin { filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.45)); }
 .pg-pin svg { display: block; overflow: visible; }
 

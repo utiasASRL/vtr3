@@ -9,7 +9,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
 import { S, adgId, currentGoal, onPrimaryGraph, primaryRobot, resolveVertex, robotColor, sharedGraph, touch, vertexWindow, windowGuess, vName } from "./store";
-import { distance, idText } from "./util";
+import { UI_SCALE, distance, idText } from "./util";
 import MoveGraphTranslationSvg from "../images/move-graph-translation.svg";
 import MoveGraphRotationSvg from "../images/move-graph-rotation.svg";
 import MoveGraphScaleSvg from "../images/move-graph-scale.svg";
@@ -71,6 +71,7 @@ const HANDLE_R = 70;  // px from the root to the rotate and scale handles at sca
  *   hollow - a proposed pose (merge): outline only, dashed
  *   cross  - link lost or navigator down: an X in the robot's colour instead of an arrow
  */
+const ARROW_PX = Math.round(34 * UI_SCALE);
 function arrowIcon(color, theta, { hollow = false, faded = false, cross = false, label = "" } = {}) {
   const deg = (-theta * 180) / Math.PI;
   let body;
@@ -85,14 +86,15 @@ function arrowIcon(color, theta, { hollow = false, faded = false, cross = false,
   const style = `transform: rotate(${cross ? 0 : deg}deg)${faded ? "; opacity: 0.4" : ""}`;
   return L.divIcon({
     className: "pg-robot",
-    html: `<svg width="34" height="34" viewBox="-17 -17 34 34" style="${style}">${body}</svg>` + (label ? `<span class="pg-robot-label" style="color:${color}">${label}</span>` : ""),
-    iconSize: [34, 34], iconAnchor: [17, 17],
+    html: `<svg width="${ARROW_PX}" height="${ARROW_PX}" viewBox="-17 -17 34 34" style="${style}">${body}</svg>` + (label ? `<span class="pg-robot-label" style="color:${color}">${label}</span>` : ""),
+    iconSize: [ARROW_PX, ARROW_PX], iconAnchor: [ARROW_PX / 2, ARROW_PX / 2],
   });
 }
 
 // the move-graph handles use the previous GUI's icons
 const HANDLE_ICONS = { move: MoveGraphTranslationSvg, rotate: MoveGraphRotationSvg, scale: MoveGraphScaleSvg };
-const handleIcon = (kind) => L.icon({ iconUrl: HANDLE_ICONS[kind], iconSize: [28, 28], iconAnchor: [14, 14], className: "pg-handle" });
+const HANDLE_PX = Math.round(28 * UI_SCALE);
+const handleIcon = (kind) => L.icon({ iconUrl: HANDLE_ICONS[kind], iconSize: [HANDLE_PX, HANDLE_PX], iconAnchor: [HANDLE_PX / 2, HANDLE_PX / 2], className: "pg-handle" });
 
 /** Root vertex the graph is aligned by: the navigator places it at the map origin. */
 export function graphRoot(graph) {
@@ -212,8 +214,8 @@ export default function PoseGraph({ store }) {
     }
     for (const v of namesOn ? graph.vertices : []) {
       if (!v.name) continue;
-      L.circleMarker(ll(v), { radius: 5, className: "pg-wp", interactive: false })
-        .bindTooltip(v.name, { permanent: true, direction: "right", className: "pg-wp-label", offset: [6, 0] }).addTo(layer);
+      L.circleMarker(ll(v), { radius: 5 * UI_SCALE, className: "pg-wp", interactive: false })
+        .bindTooltip(v.name, { permanent: true, direction: "right", className: "pg-wp-label", offset: [6 * UI_SCALE, 0] }).addTo(layer);
     }
   });
 

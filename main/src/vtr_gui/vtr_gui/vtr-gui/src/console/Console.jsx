@@ -11,6 +11,7 @@ import { S, sharedGraph, start, touch, useStore, displayName, graphName, offGrap
 import Plans, { CorridorBar, MergeSetupBar, MoveGraphBar, NameBar, startCorridor, startMoveGraph, startNaming } from "./Plans";
 import PoseGraph from "./PoseGraph";
 import SetupDialog, { openSetup, setupOf } from "./Setup";
+import { UI_SCALE } from "./util";
 
 let started = false;
 
@@ -23,12 +24,12 @@ try { const w = Number(localStorage.getItem(WIDTH_KEY)); if (w > 0) customWidth 
 
 function plansWidth(main) {
   const avail = main ? main.clientWidth : window.innerWidth;
-  const max = Math.max(320, avail - 360);            // always leave room for the map
-  const auto = Math.max(440, S.hosts.length * 230 + 30);   // at least room for the header buttons
-  return Math.round(Math.min(max, Math.max(300, customWidth || auto)));
+  const max = Math.max(320 * UI_SCALE, avail - 360);            // always leave room for the map
+  const auto = UI_SCALE * Math.max(440, S.hosts.length * 230 + 30);   // at least room for the header buttons
+  return Math.round(Math.min(max, Math.max(300 * UI_SCALE, customWidth || auto)));
 }
 function setPlansWidth(w, main) {
-  customWidth = w === null ? null : Math.max(300, Math.min(w, (main ? main.clientWidth : window.innerWidth) - 360));
+  customWidth = w === null ? null : Math.max(300 * UI_SCALE, Math.min(w, (main ? main.clientWidth : window.innerWidth) - 360));
   try { if (customWidth) localStorage.setItem(WIDTH_KEY, String(customWidth)); else localStorage.removeItem(WIDTH_KEY); } catch (_) { /* no storage */ }
   touch();
 }
