@@ -8,7 +8,7 @@ import React, { useEffect, useRef } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-import { S, adgId, currentGoal, onPrimaryGraph, resolveVertex, robotColor, sharedGraph, touch, vertexWindow, windowGuess, vName } from "./store";
+import { S, adgId, currentGoal, onPrimaryGraph, primaryRobot, resolveVertex, robotColor, sharedGraph, touch, vertexWindow, windowGuess, vName } from "./store";
 import { distance, idText } from "./util";
 import MoveGraphTranslationSvg from "../images/move-graph-translation.svg";
 import MoveGraphRotationSvg from "../images/move-graph-rotation.svg";
@@ -130,7 +130,7 @@ export default function PoseGraph({ store }) {
   const dynLayer = useRef(null);
   const handles = useRef(null);
   const drawnKey = useRef({ key: "", graph: null });
-  const fitted = useRef(false);
+  const fitted = useRef(null);   // name of the pose graph the view was last fitted to
 
   useEffect(() => {
     const m = L.map(el.current, { zoomControl: true, maxZoom: MAX_ZOOM, zoomSnap: 0.25, attributionControl: false }).setView([43.7822, -79.4661], 18);
@@ -215,12 +215,23 @@ export default function PoseGraph({ store }) {
       L.circleMarker(ll(v), { radius: 5, className: "pg-wp", interactive: false })
         .bindTooltip(v.name, { permanent: true, direction: "right", className: "pg-wp-label", offset: [6, 0] }).addTo(layer);
     }
-    if (!fitted.current && graph.vertices.length && el.current.clientWidth > 0) {
-      fitted.current = true;
+  });
+
+  // fit the view once per pose graph. An empty one (about to be taught) is centred on its
+  // projection origin, where the first vertex will appear, so the view doesn't jump to it.
+  const origin = primaryRobot()?.mapInfo;
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !graph || fitted.current === graph.name || el.current.clientWidth === 0) return;
+    if (graph.vertices.length) {
       // the panel may have been laid out after Leaflet measured it
       m.invalidateSize();
       m.fitBounds(L.latLngBounds(graph.vertices.map((v) => [v.lat, v.lng])), { padding: [40, 40], maxZoom: 21 });
-    }
+    } else if (origin && origin.set) {
+      m.invalidateSize();
+      m.setView([origin.lat, origin.lng], 20);
+    } else return;
+    fitted.current = graph.name;
   });
 
   // move-graph handles: translate at the root, rotate above it, scale to its right
