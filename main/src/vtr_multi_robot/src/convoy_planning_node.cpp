@@ -75,7 +75,7 @@ class ConvoyPlanningNode : public rclcpp::Node {
 
     const auto data_dir = declare_parameter<std::string>("data_dir");
     graph_ = tactic::Graph::MakeShared(
-        data_dir + "/graph", false, std::make_shared<tactic::Graph::Callback>(),
+        data_dir + "/graph", true, std::make_shared<tactic::Graph::Callback>(),
         true);
     route_planner_ = std::make_shared<BFSPlanner>(graph_);
     active_path_ = std::make_shared<GraphPath>(graph_);
