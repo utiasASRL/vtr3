@@ -13,6 +13,7 @@
   --pause: #2457c5;
   --bad: #be3427;
   --edge: #f4f7fa;
+  --tool: #1f7556; --tool-ink: #ffffff;
   --warn-ink: #6b4200; --warn-bg: #fff3d6; --warn-line: #e6b54a;
   --font-ui: "IBM Plex Sans", "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
@@ -20,7 +21,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0e1318; --panel: #151c23; --panel-2: #1a222a; --ink: #e4e9ee; --muted: #93a0ac; --line: #29333d;
-    --accent: #7aa2ff; --accent-ink: #0b1220; --ok: #4cbc7e; --wait: #e5a24a; --pause: #7aa2ff; --bad: #ef6b5e;
+    --accent: #7aa2ff; --accent-ink: #0b1220; --ok: #4cbc7e; --tool: #45b088; --tool-ink: #0b1220; --wait: #e5a24a; --pause: #7aa2ff; --bad: #ef6b5e;
     --warn-ink: #f3c46b; --warn-bg: #2e2410; --warn-line: #7a5a1c;
     color-scheme: dark;
   }
@@ -62,6 +63,9 @@ body.resizing .pg-map { pointer-events: none; }
 .btn.danger { color: var(--bad); }
 .btn.confirm { background: var(--bad); border-color: var(--bad); color: var(--panel); }
 .btn.small { font-size: 14px; padding: 3px 8px; }
+/* the pose graph tools above the map */
+.btn.tool { background: var(--tool); border-color: var(--tool); color: var(--tool-ink); }
+.btn.tool:hover:not(:disabled) { background: color-mix(in srgb, var(--tool) 85%, black); border-color: color-mix(in srgb, var(--tool) 85%, black); }
 .btn.block { width: 100%; }
 .btn.on { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-color: var(--accent); color: var(--accent); }
 .btn:disabled { opacity: 0.45; cursor: default; }
@@ -225,9 +229,6 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .pg-move-ring { stroke: #fff; stroke-width: 1.5; stroke-dasharray: 5 5; fill: none; }
 
 /* graph chip on robot cards and lanes */
-.graph-chip { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 4px; padding: 0 5px; font-size: 12.5px; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.graph-chip:hover { border-color: var(--accent); color: var(--accent); }
-.graph-chip.none { color: var(--accent); border-style: dashed; }
 
 /* empty map */
 .map-empty { position: absolute; inset: 0; z-index: 900; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: rgba(14, 19, 24, 0.55); color: #fff; font-size: 16px; }

@@ -13,7 +13,7 @@ import {
 } from "./store";
 import { depKey, distance, eventStyle, goalKey } from "./util";
 import { clampHalf, corridorHalfWidth, corridorIds, corridorType, graphRoot } from "./PoseGraph";
-import { graphLabel, loadedGraph, openSetup, setupOf } from "./Setup";
+import { setupOf } from "./Setup";
 
 // ------------------------------------------------------------------ small pieces
 const SHAPES = {
@@ -59,7 +59,7 @@ function rowText(g) {
   switch (g.type) {
     case "localize": {
       const w = g.waypoints, guess = w.length ? windowGuess(w) : null;
-      return ["Localize", "", guess !== null ? `Move the robot to ${vFull(guess)}, then search ${w.length} vertices around it` : "Localize"];
+      return ["Select Robot Position", "", guess !== null ? `Move the robot to ${vFull(guess)}, then search ${w.length} vertices around it` : "Select Robot Position"];
     }
     case "select": return ["Controller", g.controller, `Select controller ${g.controller}`];
     case "repeat": {
@@ -105,9 +105,9 @@ function pill(r) {
 
 function where(r) {
   const rs = r.robot;
-  if (!rs || !rs.valid) return "no position";
-  if (!rs.localized) return "not localized";
-  return "localized";
+  if (!rs || !rs.valid) return "No Position";
+  if (!rs.localized) return "Not Localized";
+  return "Localized";
 }
 
 function confirmArmed(id) { return S.ui.confirm && S.ui.confirm.id === id && S.ui.confirm.until > Date.now(); }
@@ -389,7 +389,7 @@ function goalList(r) {
 
 // ------------------------------------------------------------------ new-goal form
 // goals a plan can add; pause goals (from scripts) still display but aren't offered
-const TYPES = [["teach", "TEACH"], ["repeat", "REPEAT"], ["localize", "LOCALIZE"],
+const TYPES = [["teach", "TEACH"], ["repeat", "REPEAT"], ["localize", "SELECT ROBOT POSITION"],
   ["select", "SELECT CONTROLLER"], ["publish", "EMIT EVENT"], ["wait", "WAIT FOR EVENT"]];
 
 function draftOf(r) {
@@ -547,17 +547,6 @@ function NewGoal({ r }) {
 }
 
 // ------------------------------------------------------------------ robot head, lanes, cards
-/** The loaded pose graph; opens the graph chooser. Plain text when the graph is fixed at launch. */
-function GraphChip({ r }) {
-  const st = setupOf(r);
-  if (!st.available || r.conn !== "connected") return null;
-  const g = loadedGraph(r);
-  return (
-    <button className={"graph-chip mono" + (g ? "" : " none")} title={g ? `Pose graph ${graphLabel(g)} · change it` : "Choose a pose graph for this robot"}
-      onClick={(e) => { e.stopPropagation(); openSetup(r.host); }}>{g ? graphLabel(g) : "load a graph…"}</button>
-  );
-}
-
 /** Name, connection and ADG id. On the summary cards, other robots also get a × to stop monitoring them. */
 function RobotTitle({ r, removable }) {
   const a = adgId(r);
@@ -598,7 +587,7 @@ function OffGraph({ r, lane }) {
       title="This robot is on a different pose graph from the one shown, so the console sends it no commands.">
       <div className={lane ? "lane-head" : undefined}>
         <RobotTitle r={r} removable={!lane} />
-        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span>{!lane && <GraphChip r={r} />}</div>
+        <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span></div>
         <div className="off-note">{why} Not controlled here.</div>
       </div>
     </div>
@@ -648,10 +637,35 @@ function Card({ r }) {
     <div className="sum" style={{ "--rc": robotColor(r) }}
       onMouseEnter={() => { S.ui.hoverRobot = r.host; touch(); }} onMouseLeave={() => { S.ui.hoverRobot = null; touch(); }}>
       <RobotTitle r={r} removable />
-      <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="count">{queued} queued</span><GraphChip r={r} /></div>
+      <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="count">{queued} queued</span></div>
       <div className="now"><span className="lbl">{where(r)}</span>{now}</div>
       <MergeControls r={r} />
+      <SelectPosition r={r} />
     </div>
+  );
+}
+
+/**
+ * Tell the robot where it is, usually once at start-up: pick the vertex it is at on the map,
+ * which queues a localize goal searching around it. A robot with nothing queued starts it at once.
+ */
+function SelectPosition({ r }) {
+  const picking = S.ui.picking && S.ui.picking.host === r.host && S.ui.picking.field === "position";
+  const busy = S.ui.moveGraph || S.ui.naming || S.ui.corridor;
+  const graph = sharedGraph();
+  const off = r.conn !== "connected" || !r.online || !graph || !graph.vertices.length || busy;
+  const onPick = async (vid) => {
+    S.ui.picking = null; touch();
+    const win = vertexWindow(vid, clampHalf("5"));
+    if (win.length < 2) { toast("The search window needs at least two vertices."); return; }
+    const idle = r.server && r.server.server_state === "EMPTY" && !r.server.goals.length;
+    if (await send(r, "command/add_goal", { type: "localize", waypoints: win }) && idle) send(r, "command/begin_goals");
+  };
+  return (
+    <button type="button" className={`btn small block${picking ? " on" : ""}`} disabled={!picking && off}
+      title="Click the vertex the robot is at on the map; it then searches around it to localize"
+      onClick={(e) => { e.stopPropagation(); S.ui.picking = picking ? null : { host: r.host, field: "position", onPick }; touch(); }}>
+      {picking ? "Cancel" : "Select Robot Position"}</button>
   );
 }
 
@@ -691,8 +705,8 @@ export default function Plans() {
   return (
     <section className="panel plans" aria-label="Mission plans">
       {collapsed && <button className="open-plans" aria-expanded="false" onClick={() => { S.ui.collapsed = false; touch(); }}>
-        <span className="t">Plan Robots <span aria-hidden="true">›</span></span>
-        <span className="d">Open the planner to queue teach, repeat, localize and event goals for each robot</span>
+        <span className="t">Select Robot Actions <span aria-hidden="true">›</span></span>
+        <span className="d">Queue teach, repeat, and event goals for each robot</span>
       </button>}
       <div className="panel-head">
         {!collapsed && <button className="btn small toggle" aria-expanded="true" onClick={() => { S.ui.collapsed = true; touch(); }}>‹ Return to Overview</button>}
@@ -701,7 +715,7 @@ export default function Plans() {
             onClick={() => live.forEach((r) => awaitingBegin(r) && send(r, "command/begin_goals"))}>Begin all</button>
           <button className="btn small" disabled={!running.length}
             onClick={() => running.forEach((r) => send(r, "command/pause", { pause: !allPaused }))}>{allPaused ? "Resume all" : "Pause all"}</button>
-          <ClearButton id="*" label="Clear all" disabled={!live.some((r) => r.server && r.server.goals.length)}
+          <ClearButton id="*" label="Cancel all" disabled={!live.some((r) => r.server && r.server.goals.length)}
             onClear={() => live.forEach((r) => r.server && r.server.goals.length && clearRobot(r))} />
           {!collapsed && <button className="btn small" disabled={!robots.some((r) => r.history.length)}
             title="Remove finished and cancelled goals from every list. The robots are not affected."

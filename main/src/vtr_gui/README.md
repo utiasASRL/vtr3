@@ -90,8 +90,8 @@ The same works from the command line, e.g.
 ## What the console does
 
 - **Robot cards** (the default view) show each robot's state, where it is and
-  its current or next goal, with Begin all, Pause all and Clear all for the fleet.
-- **Plan Robots** opens one lane per robot: the goal queue with finished goals
+  its current or next goal, with Begin all, Pause all and Cancel all for the fleet.
+- **Select Robot Actions** opens one lane per robot: the goal queue with finished goals
   above it, and an *Add a goal* row for teach, repeat, localize (a vertex plus a
   search window), select controller, emit event and wait for event. New goals
   wait for Begin. Waypoints can be typed, picked on the map, or given by
