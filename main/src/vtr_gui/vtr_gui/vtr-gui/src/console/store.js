@@ -132,6 +132,21 @@ function onServer(r, s) {
   if (r.merge && (!cur || cur.type !== "teach")) r.merge = null;
 }
 
+// Where the robot is along the route it follows (r.routePos, an index into r.route.ids).
+// robot_state.index is the vertex it's localized to, and a route can pass a vertex more
+// than once (out and back, crossing loops), so take the occurrence nearest where it was.
+function trackRoute(r) {
+  const ids = r.route && r.route.ids;
+  const v = r.robot && r.robot.index;
+  if (!ids || ids.length < 2 || v == null || v < 0) return;
+  const from = r.routePos == null ? 0 : r.routePos;
+  let best = -1;
+  for (let j = 0; j < ids.length; j++)
+    if (ids[j] === v && (best < 0 || Math.abs(j - from) < Math.abs(best - from) ||
+                         (Math.abs(j - from) === Math.abs(best - from) && j > best))) best = j;
+  if (best >= 0) r.routePos = best;  // off the route (e.g. on another run's vertex): keep the last
+}
+
 function connect(r) {
   const sock = io(bridgeUrl(r.host), { transports: ["websocket", "polling"], reconnection: true, reconnectionDelay: 1000 });
   r.socket = sock;
@@ -143,6 +158,7 @@ function connect(r) {
     r.info = d.info; r.online = d.info.online;
     if (d.graph) r.graph = indexGraph(d.graph);
     r.robot = d.robot; r.route = d.route; r.mapInfo = d.map_info;
+    r.routePos = null; trackRoute(r);
     if (d.server) onServer(r, d.server);
     else if (r.server) {   // the graph was unloaded, or a restarted bridge hasn't heard from the navigator yet
       if (!r.adoptSession) endSession(r, r.server);
@@ -153,8 +169,8 @@ function connect(r) {
   });
   sock.on("graph/state", (g) => { r.graph = indexGraph(g); changed(); });
   sock.on("graph/update", (u) => { if (r.graph) { updateGraph(r.graph, u); changed(); } });
-  sock.on("robot/state", (s) => { r.robot = s; changed(); });
-  sock.on("route", (rt) => { r.route = rt; changed(); });
+  sock.on("robot/state", (s) => { r.robot = s; trackRoute(r); changed(); });
+  sock.on("route", (rt) => { r.route = rt; r.routePos = null; trackRoute(r); changed(); });
   sock.on("map_info", (m) => { r.mapInfo = m; changed(); });
   sock.on("server/state", (s) => { onServer(r, s); changed(); });
   sock.on("adg/event", (e) => { addEvent(e); changed(); });

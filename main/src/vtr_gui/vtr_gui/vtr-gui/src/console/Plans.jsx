@@ -366,8 +366,8 @@ function GoalRow({ r, g, status, staged }) {
   const timing = (g.pause_before ? `, wait ${g.pause_before} s first` : "") + (g.pause_after ? `, hold ${g.pause_after} s after` : "");
   const phase = cur && r.server ? ` · ${waiting ? "waiting" : r.server.current_goal_state.toLowerCase()}` : "";
   let prog = null;
-  if (cur && g.type === "repeat" && r.route && r.route.ids.length > 1 && r.robot && r.robot.index >= 0) {
-    prog = <div className="prog"><i style={{ width: `${Math.min(100, (100 * r.robot.index) / (r.route.ids.length - 1))}%` }} /></div>;
+  if (cur && g.type === "repeat" && r.route && r.route.ids.length > 1 && r.routePos != null) {
+    prog = <div className="prog"><i style={{ width: `${Math.min(100, (100 * r.routePos) / (r.route.ids.length - 1))}%` }} /></div>;
   }
   const hl = S.ui.hoverDep && goalEvents(g).some((d) => depKey(d) === S.ui.hoverDep);
   const hlColor = hl ? eventStyle(S.evStyles, S.ui.hoverDep).color : undefined;

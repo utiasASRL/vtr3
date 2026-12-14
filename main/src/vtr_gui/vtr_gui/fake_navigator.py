@@ -181,7 +181,7 @@ class FakeNavigator(Node):
     p = self.pos[self.estimate] if (not self.localized and self.estimate is not None) else self.xy
     lat, lng = self.to_ll(p)
     s = RobotState(valid=True, lat=lat, lng=lng, theta=self.heading + self.map["theta"], localized=self.localized,
-                   index=self.route_i if self.route else -1)
+                   index=self.vertex if self.localized else -1)  # the vertex it's localized to, as the navigator reports
     if self.merge and self.merge.get("match") is not None:
       tlat, tlng = self.to_ll(self.pos[self.merge["match"]])
       s.target_valid, s.target_lat, s.target_lng, s.target_theta, s.target_localized = True, tlat, tlng, self.heading + self.map["theta"], True
