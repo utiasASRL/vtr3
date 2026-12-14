@@ -184,4 +184,30 @@
       leader_namespace:
         /prof_plum
       follow_distance: 2.0
+
+
+/col_mustard/vtr/navigator:
+  ros__parameters:
+   path_planning:
+    bicycle_mpc_follower:
+      leader_namespace:
+        /mrs_peacock 
+      follow_distance: 2.0
+    bicycle_mpc_bumper:
+      leader_namespace:
+        /mrs_peacock 
+      follow_distance: 2.0
+
+
+/mrs_peacock/vtr/navigator:
+  ros__parameters:
+   path_planning:
+    bicycle_mpc_follower:
+      leader_namespace:
+        /col_mustard
+      follow_distance: 2.0
+    bicycle_mpc_bumper:
+      leader_namespace:
+        /col_mustard
+      follow_distance: 2.0
     
