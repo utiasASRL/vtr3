@@ -13,7 +13,7 @@
 // limitations under the License.
 
 /**
- * \file pause.hpp
+ * \file wait.hpp
  * \author Luka Antonyshyn, Autonomous Space Robotics Lab (ASRL)
  */
 #pragma once
@@ -23,13 +23,13 @@
 namespace vtr {
 namespace mission_planning {
 
-class Pause : public BaseState {
+class Wait : public BaseState {
  public:
-  PTR_TYPEDEFS(Pause);
-  INHERITANCE_TESTS(Pause, StateInterface);
+  PTR_TYPEDEFS(Wait);
+  INHERITANCE_TESTS(Wait, StateInterface);
   using Parent = BaseState;
 
-  std::string name() const override { return Parent::name() + "::Pause"; }
+  std::string name() const override { return Parent::name() + "::Wait"; }
   StateInterface::Ptr entryState() const override;
   StateInterface::Ptr nextStep(const StateInterface &) const override;
   void processGoals(StateMachine &, const Event &) override;
@@ -46,5 +46,4 @@ class Pause : public BaseState {
 }  // namespace mission_planning
 }  // namespace vtr
 
-#include "vtr_mission_planning/state_machine/states/pause/spin.hpp"
-#include "vtr_mission_planning/state_machine/states/pause/wait_for_dependency.hpp"
+#include "vtr_mission_planning/state_machine/states/wait/spin.hpp"

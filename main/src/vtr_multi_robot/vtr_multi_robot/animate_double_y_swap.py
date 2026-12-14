@@ -25,7 +25,7 @@ def _ros_stand_ins():
     """Stand-ins for the ROS modules start_double_y_swap imports, so this runs without ROS."""
     class Msg:
         ADD_GOAL, LOCALIZE, BEGIN_GOALS = 0, 1, 2
-        REPEAT, SELECT_CONTROLLER, PUBLISH_DEPENDENCY, WAIT_FOR_DEPENDENCY = 0, 1, 2, 3
+        REPEAT, SELECT_CONTROLLER, PUBLISH_DEPENDENCY, WAIT = 0, 1, 2, 3
 
         def __init__(self, **kw):
             self.__dict__.update(kw)

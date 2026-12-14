@@ -125,7 +125,7 @@ class ConvoyPlanningNode : public rclcpp::Node {
     void sendPause() {
       MissionCommand pause;
       pause.type = MissionCommand::ADD_GOAL;
-      pause.goal_handle.type = Goal::PAUSE;
+      pause.goal_handle.type = Goal::WAIT;
       mission_pub->publish(pause);
       std::this_thread::sleep_for(10ms);
     }
@@ -142,7 +142,7 @@ class ConvoyPlanningNode : public rclcpp::Node {
     void setFollower() { isLeader = false; }
 
     void onServerUpdate(const ServerState::SharedPtr& msg) {
-      paused = (msg->server_state == ServerState::PROCESSING && msg->goals.size() > 0 && msg->goals[0].type == Goal::PAUSE);
+      paused = (msg->server_state == ServerState::PROCESSING && msg->goals.size() > 0 && msg->goals[0].type == Goal::WAIT);
       if (paused) {
         current_id_ = msg->current_goal_id;
       } else {

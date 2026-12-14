@@ -18,8 +18,10 @@
  */
 #pragma once
 
+#include <optional>
 #include <set>
 
+#include "vtr_mission_planning/state_machine/state_interface.hpp"  // goals carry their end event
 #include "vtr_mission_planning/state_machine/state_machine.hpp"
 
 namespace vtr {
@@ -50,9 +52,8 @@ enum class GoalTarget : int8_t {
   Repeat = 2,
   Localize = 3,
   SelectController = 4,
-  Pause = 5,
-  WaitForDependency = 6,
-  PublishDependency = 7,
+  Wait = 5,  // until cancelled, or until its end event
+  PublishDependency = 6,
 };
 std::ostream& operator<<(std::ostream& os, const GoalTarget& goal_target);
 
@@ -91,6 +92,11 @@ class GoalInterface {
   static std::chrono::milliseconds pause_after(const GoalHandle& gh) { return gh.pause_after; }
   static std::string controller_name(const GoalHandle& gh) { return gh.controller_name;  }
   static ActionDependency dependency(const GoalHandle& gh) { return gh.dependency; }
+  /** \brief The event that ends the goal early, as a success; a published event is not one */
+  static std::optional<ActionDependency> end_event(const GoalHandle& gh) {
+    if (gh.target == GoalTarget::PublishDependency || !gh.has_dependency) return std::nullopt;
+    return gh.dependency;
+  }
   // clang-format on
 };
 
@@ -124,7 +130,7 @@ class MissionServer : public StateMachineCallback {
   void processCommand(const Command& command);
   /**
    * \brief Notify the server that an action dependency event has occurred.
-   * Ends the current goal if it is waiting for this dependency. Dependencies
+   * Ends the current goal, as a success, if this is its end event. Dependencies
    * are remembered so a wait goal started after its event arrived ends
    * immediately.
    */
@@ -172,6 +178,11 @@ class MissionServer : public StateMachineCallback {
   ServerState current_server_state_ = ServerState::Empty;
   /** \brief Every action dependency event received so far */
   std::set<ActionDependency> received_dependencies_;
+
+  /** \brief The event that ends `goal` early, as a success, if any */
+  static std::optional<ActionDependency> endEventOf(const GoalHandle& goal) {
+    return GoalInterface<GoalHandle>::end_event(goal);
+  }
 
  private:
   /** \brief signal the process thread to stop */
@@ -405,15 +416,13 @@ void MissionServer<GoalHandle>::dependencyReceived(
   CLOG(INFO, "mission.server") << "Received action dependency " << dependency;
   received_dependencies_.insert(dependency);
 
-  // Only forward to the state machine if the running goal waits for this one
+  // Only forward to the state machine if the running goal ends on this event; a goal
+  // that hasn't started yet finds it in received_dependencies_ when it does
   if (current_goal_id_ == GoalInterface<GoalHandle>::InvalidId() ||
       current_goal_state_ != GoalState::Running)
     return;
-  const auto& current_goal = goal_map_.at(current_goal_id_);
-  if (GoalInterface<GoalHandle>::target(current_goal) !=
-          GoalTarget::WaitForDependency ||
-      GoalInterface<GoalHandle>::dependency(current_goal) != dependency)
-    return;
+  const auto end_event = endEventOf(goal_map_.at(current_goal_id_));
+  if (!end_event || *end_event != dependency) return;
 
   // state machine handle must not be called within mission server lock
   lock.unlock();
@@ -485,6 +494,18 @@ void MissionServer<GoalHandle>::startGoal() {
       CLOG(INFO, "mission.server") << "Goal has changed, stop waiting.";
       continue;
     }
+    // a goal whose end event has already happened is done before it starts: skip it
+    // rather than start it (a repeat would set off) and end it straight away
+    const auto end_event = endEventOf(current_goal);
+    if (end_event && received_dependencies_.count(*end_event)) {
+      CLOG(INFO, "mission.server") << "Goal " << current_goal_id << " ends on action dependency "
+                                   << *end_event << ", already received; finishing it without starting";
+      current_goal_state_ = GoalState::Finishing;
+      serverStateChanged();
+      cv_stop_or_goal_changed_.notify_all();
+      continue;
+    }
+
     CLOG(INFO, "mission.server") << "Actually start goal " << current_goal_id;
 
     current_goal_state_ = GoalState::Running;
@@ -500,57 +521,49 @@ void MissionServer<GoalHandle>::startGoal() {
       CLOG(ERROR, "mission.server") << err;
       throw std::runtime_error(err);
     };
+    Event::Ptr start;
     switch (GoalInterface<GoalHandle>::target(current_goal)) {
       case GoalTarget::Idle:
-        state_machine->handle(Event::StartIdle());
+        start = Event::StartIdle();
         break;
       case GoalTarget::Teach:
-        state_machine->handle(Event::StartTeach());
+        start = Event::StartTeach();
         break;
-      case GoalTarget::Repeat: {
-        const auto path = GoalInterface<GoalHandle>::path(current_goal);
-        state_machine->handle(Event::StartRepeat(path));
+      case GoalTarget::Repeat:
+        start = Event::StartRepeat(GoalInterface<GoalHandle>::path(current_goal));
         break;
-      }
-      case GoalTarget::Localize: {
-        const auto search_range = GoalInterface<GoalHandle>::path(current_goal);
-        state_machine->handle(Event::StartLocalize(search_range));
+      case GoalTarget::Localize:
+        start = Event::StartLocalize(GoalInterface<GoalHandle>::path(current_goal));
         break;
-      }
-      case GoalTarget::SelectController: {
-        state_machine->handle(Event::SwitchController(GoalInterface<GoalHandle>::controller_name(current_goal)));
+      case GoalTarget::SelectController:
+        start = Event::SwitchController(GoalInterface<GoalHandle>::controller_name(current_goal));
         break;
-      }
-      case GoalTarget::Pause: {
-        state_machine->handle(Event::StartPause());
+      case GoalTarget::Wait:
+        start = Event::StartWait();
         break;
-      }
-      case GoalTarget::WaitForDependency: {
-        const auto dependency =
-            GoalInterface<GoalHandle>::dependency(current_goal);
-        // block so that this event cannot be dropped by a busy state machine
-        state_machine->handle(Event::StartWaitForDependency(dependency), true);
-        // the dependency may have arrived before this goal was started
-        bool already_received = false;
-        {
-          LockGuard dep_lock(mutex_);
-          already_received = received_dependencies_.count(dependency) > 0;
-        }
-        if (already_received) {
-          CLOG(INFO, "mission.server")
-              << "Action dependency " << dependency << " already received.";
-          state_machine->handle(Event::DependencyReceived(dependency), true);
-        }
+      case GoalTarget::PublishDependency:
+        start = Event::PublishDependency(GoalInterface<GoalHandle>::dependency(current_goal));
         break;
-      }
-      case GoalTarget::PublishDependency: {
-        state_machine->handle(Event::PublishDependency(
-            GoalInterface<GoalHandle>::dependency(current_goal)));
-        break;
-      }
       default:
         throw std::runtime_error("Unknown goal target " +
                                  std::to_string(int(GoalInterface<GoalHandle>::target(current_goal))));
+    }
+    if (start->goal) start->goal->setEndEvent(end_event);
+    // block so that the start can't be dropped by a busy state machine, and is
+    // handled before the end event below
+    state_machine->handle(start, true);
+    // the end event may have arrived after the check above but before the goal was
+    // on the state machine's stack, where dependencyReceived's event would have missed it
+    if (end_event) {
+      bool already_received = false;
+      {
+        LockGuard dep_lock(mutex_);
+        already_received = received_dependencies_.count(*end_event) > 0;
+      }
+      if (already_received) {
+        CLOG(INFO, "mission.server") << "Action dependency " << *end_event << " already received.";
+        state_machine->handle(Event::DependencyReceived(*end_event), true);
+      }
     }
   }
 }

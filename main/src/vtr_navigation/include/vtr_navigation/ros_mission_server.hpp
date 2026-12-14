@@ -19,6 +19,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 
 #include <boost/uuid/uuid.hpp>             // uuid class
 #include <boost/uuid/uuid_generators.hpp>  // generators
@@ -65,10 +66,8 @@ class GoalInterface<vtr_navigation_msgs::msg::GoalHandle> {
         return GoalTarget::Localize;
       case GoalHandle::SELECT_CONTROLLER:
         return GoalTarget::SelectController;
-      case GoalHandle::PAUSE:
-        return GoalTarget::Pause;
-      case GoalHandle::WAIT_FOR_DEPENDENCY:
-        return GoalTarget::WaitForDependency;
+      case GoalHandle::WAIT:
+        return GoalTarget::Wait;
       case GoalHandle::PUBLISH_DEPENDENCY:
         return GoalTarget::PublishDependency;
       default:
@@ -93,6 +92,11 @@ class GoalInterface<vtr_navigation_msgs::msg::GoalHandle> {
     dep.robot_id = gh.dependency.robot_id;
     dep.event_hash = gh.dependency.event_hash;
     return dep;
+  }
+  /** \brief A goal's dependency ends it early, as a success; a published one doesn't */
+  static std::optional<ActionDependency> end_event(const GoalHandle& gh) {
+    if (gh.type == GoalHandle::PUBLISH_DEPENDENCY || !gh.has_dependency) return std::nullopt;
+    return dependency(gh);
   }
 };
 

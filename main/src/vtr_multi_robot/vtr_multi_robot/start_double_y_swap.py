@@ -148,7 +148,7 @@ def publish_event(robot_id, event_hash):
 
 
 def wait_for_event(robot_id, event_hash):
-    gh = GoalHandle(type=GoalHandle.WAIT_FOR_DEPENDENCY)
+    gh = GoalHandle(type=GoalHandle.WAIT, has_dependency=True)
     gh.dependency = ActionDependency(robot_id=robot_id, event_hash=event_hash)
     return add_goal(gh), f"wait for event ({robot_id}, {event_hash})"
 

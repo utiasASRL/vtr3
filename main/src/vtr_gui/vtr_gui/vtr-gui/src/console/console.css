@@ -183,6 +183,7 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .wp button { border: 0; background: transparent; color: var(--muted); width: 16px; height: 16px; border-radius: 3px; cursor: pointer; line-height: 1; padding: 0; }
 .wp button:hover { color: var(--bad); background: var(--panel-2); }
 .wps .none { font-size: 13px; color: var(--muted); }
+.until { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .hint { font-size: 13px; color: var(--muted); line-height: 1.4; }
 .ng-foot { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .err { font-size: 13px; color: var(--bad); flex-basis: 100%; }

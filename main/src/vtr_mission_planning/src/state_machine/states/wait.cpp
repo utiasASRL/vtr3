@@ -13,27 +13,25 @@
 // limitations under the License.
 
 /**
- * \file pause.cpp
+ * \file wait.cpp
  * \author Luka Antonyshyn, Autonomous Space Robotics Lab (ASRL)
  */
-#include "vtr_mission_planning/state_machine/states/pause.hpp"
+#include "vtr_mission_planning/state_machine/states/wait.hpp"
 
 namespace vtr {
 namespace mission_planning {
 
-using namespace pause;
+using namespace wait;
 
-StateInterface::Ptr Pause::entryState() const { return nullptr; }
+StateInterface::Ptr Wait::entryState() const { return nullptr; }
 
-StateInterface::Ptr Pause::nextStep(const StateInterface &new_state) const {
+StateInterface::Ptr Wait::nextStep(const StateInterface &new_state) const {
   // If where we are going is not a child, delegate to the parent
   if (!InChain(new_state)) return Parent::nextStep(new_state);
 
   if (Spin::InChain(new_state))
     return nullptr;
 
-  if (WaitForDependency::InChain(new_state))
-    return nullptr;
 
   // If we aren't changing to a different chain, there is no intermediate step
   // If we didn't hit one of the above cases, then something is wrong
@@ -43,7 +41,7 @@ StateInterface::Ptr Pause::nextStep(const StateInterface &new_state) const {
   throw std::runtime_error(ss.str());
 }
 
-void Pause::processGoals(StateMachine &state_machine, const Event &event) {
+void Wait::processGoals(StateMachine &state_machine, const Event &event) {
   switch (event.signal) {
     case Signal::Continue:
       break;
@@ -59,7 +57,7 @@ void Pause::processGoals(StateMachine &state_machine, const Event &event) {
   }
 }
 
-void Pause::onExit(StateMachine &state_machine, StateInterface &new_state) {
+void Wait::onExit(StateMachine &state_machine, StateInterface &new_state) {
   // If the new target is a derived class, we are not exiting
   if (InChain(new_state) && !IsType(new_state)) return;
 
@@ -71,7 +69,7 @@ void Pause::onExit(StateMachine &state_machine, StateInterface &new_state) {
   Parent::onExit(state_machine, new_state);
 }
 
-void Pause::onEntry(StateMachine &state_machine, StateInterface &old_state) {
+void Wait::onEntry(StateMachine &state_machine, StateInterface &old_state) {
   // If the previous state was a derived class, we did not leave
   if (InChain(old_state) && !IsType(old_state)) return;
 

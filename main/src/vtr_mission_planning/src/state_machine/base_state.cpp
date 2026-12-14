@@ -18,6 +18,8 @@
  */
 #include "vtr_mission_planning/state_machine/base_state.hpp"
 
+#include <algorithm>
+
 namespace vtr {
 namespace mission_planning {
 
@@ -38,12 +40,26 @@ StateInterface::Ptr BaseState::nextStep(const StateInterface& new_state) const {
 }
 
 void BaseState::processGoals(StateMachine& state_machine, const Event& event) {
-  // A dependency that no state is waiting for is not an error (e.g. it was
-  // broadcast to every robot, or arrived after the wait was cancelled).
+  // An action dependency event ends, as a success, the goal whose end event it is,
+  // whatever state it is in: the goal and any intermediate states in front of it on the
+  // stack (e.g. a repeat's localization) are dropped, and their onExit runs as for any
+  // other ending. Deciding here, against the goal stack, means an event that arrives
+  // late can't end a different goal. An event no goal ends on is not an error (it was
+  // broadcast to every robot, or arrived after its goal was cancelled).
   if (event.signal == Signal::DependencyReceived) {
-    CLOG(DEBUG, "mission.state_machine")
-        << "Ignoring action dependency " << event.dependency
-        << " as the current state is not waiting for it.";
+    auto& goals = getGoals(state_machine);
+    const auto goal = std::find_if(goals.begin(), goals.end(), [&](const auto& g) {
+      return g && g->endEvent() && *g->endEvent() == event.dependency;
+    });
+    if (goal == goals.end()) {
+      CLOG(DEBUG, "mission.state_machine")
+          << "Ignoring action dependency " << event.dependency << ": no goal ends on it.";
+      return BaseState::processGoals(state_machine, Event());
+    }
+    CLOG(INFO, "mission.state_machine")
+        << "Received action dependency " << event.dependency << ", ending goal " << (*goal)->name();
+    goals.erase(goals.begin(), std::next(goal));
+    // with nothing left this falls back to Idle and reports success
     return BaseState::processGoals(state_machine, Event());
   }
 
@@ -89,7 +105,7 @@ void BaseState::processGoals(StateMachine& state_machine, const Event& event) {
       break;
     case Action::ForceAddVertex:
       break;
-    case Action::ExitPause:
+    case Action::ExitWait:
       break;
   }
   // If we ever finish our list of goals, drop into Idle automatically

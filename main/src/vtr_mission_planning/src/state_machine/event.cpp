@@ -48,8 +48,8 @@ std::ostream& operator<<(std::ostream& os, const Action& action) {
     case Action::ForceAddVertex:
       os << "ForceAddVertex";
       return os;
-    case Action::ExitPause:
-      os << "ExitPause";
+    case Action::ExitWait:
+      os << "ExitWait";
       return os;
   };
 
@@ -111,20 +111,14 @@ Event::Ptr Event::StartLocalize(const std::list<VertexId>& search_range) {
   return std::make_shared<Event>(Action::NewGoal, tmp);
 }
 
-Event::Ptr Event::StartPause() {
-  auto tmp = std::make_shared<pause::Spin>();
+Event::Ptr Event::StartWait() {
+  auto tmp = std::make_shared<wait::Spin>();
   return std::make_shared<Event>(Action::NewGoal, tmp);
 }
 
 Event::Ptr Event::SwitchController(const std::string& new_controller) {
   auto tmp = std::make_shared<ControllerSwitch>();
   tmp->setController(new_controller);
-  return std::make_shared<Event>(Action::NewGoal, tmp);
-}
-
-Event::Ptr Event::StartWaitForDependency(const ActionDependency& dependency) {
-  auto tmp = std::make_shared<pause::WaitForDependency>();
-  tmp->setDependency(dependency);
   return std::make_shared<Event>(Action::NewGoal, tmp);
 }
 

@@ -18,6 +18,8 @@
  */
 #include <gtest/gtest.h>
 
+#include <thread>
+
 #include "vtr_logging/logging_init.hpp"
 #include "vtr_mission_planning/state_machine/base_state.hpp"
 #include "vtr_mission_planning/state_machine/state_machine.hpp"
@@ -187,16 +189,28 @@ TEST_F(StateMachineTest, teach_merge_to_idle) {
   sm.handle(std::make_shared<Event>(Signal::AttemptClosure), true);
 }
 
-TEST_F(StateMachineTest, wait_for_dependency) {
+/// The state machine reports success to its callback after wait() returns: poll for it.
+static int successesAfter(const std::shared_ptr<TestCallback>& cb, int expected) {
+  for (int i = 0; i < 100 && cb->successes < expected; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  return cb->successes;
+}
+
+/// Start `start`'s goal with `end` as its end event, as the mission server does.
+static Event::Ptr withEndEvent(Event::Ptr start, const ActionDependency& end) {
+  start->goal->setEndEvent(end);
+  return start;
+}
+
+TEST_F(StateMachineTest, wait_ends_on_its_end_event) {
   StateMachine sm(tactic, route_planner, path_planner, callback);
+  const auto test_callback = std::static_pointer_cast<TestCallback>(callback);
   ActionDependency dependency;
   dependency.robot_id = 3;
   dependency.event_hash = 0xDEADBEEFCAFEull;
 
-  // idle --> wait for dependency
-  sm.handle(Event::StartWaitForDependency(dependency), true);
+  sm.handle(withEndEvent(Event::StartWait(), dependency), true);
   sm.wait();
-  EXPECT_EQ(sm.name(), "::Pause::WaitForDependency");
+  EXPECT_EQ(sm.name(), "::Wait::Wait");
 
   // a dependency from a different robot, or with a different hash, is ignored
   ActionDependency wrong_robot = dependency;
@@ -206,17 +220,52 @@ TEST_F(StateMachineTest, wait_for_dependency) {
   wrong_hash.event_hash += 1;
   sm.handle(Event::DependencyReceived(wrong_hash), true);
   sm.wait();
-  EXPECT_EQ(sm.name(), "::Pause::WaitForDependency");
+  EXPECT_EQ(sm.name(), "::Wait::Wait");
+  EXPECT_EQ(test_callback->successes, 0);
 
-  // the matching dependency ends the goal, falling back to idle
+  // the matching dependency ends the goal as a success, falling back to idle
   sm.handle(Event::DependencyReceived(dependency), true);
   sm.wait();
   EXPECT_EQ(sm.name(), "::Idle");
+  EXPECT_EQ(successesAfter(test_callback, 1), 1);
 
-  // a dependency nobody is waiting for is not an error
+  // a dependency no goal ends on is not an error, and ends nothing
   sm.handle(Event::DependencyReceived(dependency), true);
   sm.wait();
   EXPECT_EQ(sm.name(), "::Idle");
+  EXPECT_EQ(successesAfter(test_callback, 2), 1);
+}
+
+TEST_F(StateMachineTest, any_goal_ends_on_its_end_event) {
+  // a teach passes through localization states on its way to Branch; the event ends the
+  // whole goal from wherever it is, not just the state in front
+  StateMachine sm(tactic, route_planner, path_planner, callback);
+  const auto test_callback = std::static_pointer_cast<TestCallback>(callback);
+  ActionDependency dependency;
+  dependency.robot_id = 1;
+  dependency.event_hash = 42;
+
+  sm.handle(withEndEvent(Event::StartTeach(), dependency), true);
+  sm.wait();
+  EXPECT_NE(sm.name(), "::Idle");
+
+  sm.handle(Event::DependencyReceived(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Idle");
+  EXPECT_EQ(successesAfter(test_callback, 1), 1);
+}
+
+TEST_F(StateMachineTest, goal_without_end_event_ignores_events) {
+  StateMachine sm(tactic, route_planner, path_planner, callback);
+  ActionDependency dependency;
+  dependency.robot_id = 1;
+  dependency.event_hash = 42;
+
+  sm.handle(Event::StartWait(), true);
+  sm.wait();
+  sm.handle(Event::DependencyReceived(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Wait::Wait");
 }
 
 TEST_F(StateMachineTest, publish_dependency) {

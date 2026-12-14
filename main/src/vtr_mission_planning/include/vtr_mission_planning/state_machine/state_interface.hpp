@@ -18,6 +18,8 @@
  */
 #pragma once
 
+#include <optional>
+
 #include "vtr_common/utils/macros.hpp"
 #include "vtr_mission_planning/state_machine/event.hpp"
 #include "vtr_mission_planning/state_machine/state_machine.hpp"
@@ -58,6 +60,14 @@ class StateInterface {
   /** \brief Called as a setup method when the state is entered. */
   virtual void onEntry(StateMachine&, StateInterface&) = 0;
 
+  /**
+   * \brief An action dependency event that ends this goal, as a success, when it is
+   * received (see BaseState::processGoals). Set by the mission server on the goal it starts;
+   * any goal may have one, and a wait for an event is a wait goal with one.
+   */
+  void setEndEvent(const std::optional<ActionDependency>& event) { end_event_ = event; }
+  const std::optional<ActionDependency>& endEvent() const { return end_event_; }
+
  protected:
   // clang-format off
   void triggerSuccess(StateMachine& sm) { sm.triggerSuccess(); }
@@ -71,6 +81,9 @@ class StateInterface {
   /** \brief Returns the callback of the state machine */
   StateMachineCallback::Ptr getCallback(StateMachine& sm) { return sm.callback(); }
   // clang-format on
+
+ private:
+  std::optional<ActionDependency> end_event_;
 };
 
 /** \brief Convenience name output to stream */

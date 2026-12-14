@@ -80,11 +80,9 @@ std::ostream& operator<<(std::ostream& os, const GoalTarget& goal_target) {
     case GoalTarget::SelectController:
       os << "SelectController";
       return os;
-    case GoalTarget::Pause:
-      os << "Pause";
+    case GoalTarget::Wait:
+      os << "Wait";
       return os;
-    case GoalTarget::WaitForDependency:
-      os << "WaitForDependency";
       return os;
     case GoalTarget::PublishDependency:
       os << "PublishDependency";

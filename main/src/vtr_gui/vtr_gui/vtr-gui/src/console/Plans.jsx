@@ -72,7 +72,7 @@ function rowText(g) {
       const src = robotByAdg(g.dependency.robot_id);
       return ["Wait for", "", `Wait for an event from ${src ? displayName(src) : `robot #${g.dependency.robot_id}`}`];
     }
-    case "pause": return ["Pause", "", "Pause until cancelled"];
+    case "pause": return ["Wait", "", "Wait until cancelled"];
     case "teach": return ["Teach", "", "Teach a new run"];
     default: return [g.type, "", g.type];
   }
@@ -100,7 +100,7 @@ function pill(r) {
     return ["Teaching", "ok"];
   }
   if (cur.type === "wait") return S.events.has(depKey(cur.dependency)) ? ["Running", "ok"] : ["Waiting", "wait"];
-  if (cur.type === "pause") return ["Holding", "pause"];
+  if (cur.type === "pause") return ["Waiting", "wait"];
   return ["Running", "ok"];
 }
 
@@ -369,6 +369,7 @@ function GoalRow({ r, g, status, staged }) {
       <span className="gtxt"><b>{kind}</b>{detail ? <> <span className="mono">{detail}</span></> : null}</span>
       <span className="end">
         {(g.type === "wait" || g.type === "publish") && <Badge dep={g.dependency} />}
+        {g.end_event && g.type !== "wait" && <span className="until" title="Ends early, as done, once this event is received">until <Badge dep={g.end_event} /></span>}
         {(cur || status === "pending") && r.conn === "connected" && (cur && g.type === "localize" && localizeSucceeded(r)
           ? <>
               <button className="x ok" aria-label="Accept the position" title="The robot is where the map shows it: accept, connecting it to the graph" onClick={() => acceptLocalize(r)}>{CHECK}</button>
@@ -639,7 +640,8 @@ function Card({ r }) {
   if (next && !(cur && cur.type === "localize")) {
     const [kind, detail, full] = rowText(next);
     goal = <span className="txt" title={full}>{cur ? "" : "Next: "}<b>{kind}</b>{detail ? <> <span className="mono">{detail}</span></> : null}
-      {(next.type === "wait" || next.type === "publish") && <> <Badge dep={next.dependency} /></>}</span>;
+      {(next.type === "wait" || next.type === "publish") && <> <Badge dep={next.dependency} /></>}
+      {next.end_event && next.type !== "wait" && <span className="until"> until <Badge dep={next.end_event} /></span>}</span>;
   }
   return (
     <div className="sum" style={{ "--rc": robotColor(r) }}

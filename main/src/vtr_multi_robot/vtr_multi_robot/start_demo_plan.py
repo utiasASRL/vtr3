@@ -54,7 +54,8 @@ def publish_event(robot_id: int, event_hash: int) -> MissionCommand:
 
 def wait_for_event(robot_id: int, event_hash: int) -> MissionCommand:
     gh = GoalHandle()
-    gh.type = GoalHandle.WAIT_FOR_DEPENDENCY
+    gh.type = GoalHandle.WAIT
+    gh.has_dependency = True
     gh.dependency = dependency(robot_id, event_hash)
     return add_goal(gh)
 

@@ -1,4 +1,4 @@
-// Copyright 2026, Autonomous Space Robotics Lab (ASRL)
+// Copyright 2025, Autonomous Space Robotics Lab (ASRL)
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,44 +13,32 @@
 // limitations under the License.
 
 /**
- * \file wait_for_dependency.hpp
- * \author Alec Krawciw, Autonomous Space Robotics Lab (ASRL)
+ * \file spin.hpp
+ * \author Luka Antonyshyn, Autonomous Space Robotics Lab (ASRL)
  */
 #pragma once
 
-#include "vtr_mission_planning/state_machine/states/pause.hpp"
+#include "vtr_mission_planning/state_machine/states/wait.hpp"
 
 namespace vtr {
 namespace mission_planning {
-namespace pause {
+namespace wait {
 
-/**
- * \brief Hold the robot in place until a specific action dependency event,
- * identified by the robot that raises it and the event hash, is received. The
- * goal ends automatically once the matching event arrives.
- */
-class WaitForDependency : public Pause {
+class Spin : public Wait {
  public:
-  PTR_TYPEDEFS(WaitForDependency);
-  INHERITANCE_TESTS(WaitForDependency, StateInterface);
-  using Parent = Pause;
+  PTR_TYPEDEFS(Spin);
+  INHERITANCE_TESTS(Spin, StateInterface);
+  using Parent = Wait;
   // clang-format off
-  std::string name() const override { return Parent::name() + "::WaitForDependency"; }
+  std::string name() const override { return Parent::name() + "::Wait"; }
   PipelineMode pipeline() const override { return PipelineMode::PauseSpin; }
   StateInterface::Ptr nextStep(const StateInterface &) const override;
   void processGoals(StateMachine &, const Event &) override;
   void onExit(StateMachine &, StateInterface &) override;
   void onEntry(StateMachine &, StateInterface &) override;
   // clang-format on
-
-  /** \brief Set the dependency this state waits for */
-  void setDependency(const ActionDependency &dependency) { dependency_ = dependency; }
-  const ActionDependency &dependency() const { return dependency_; }
-
- private:
-  ActionDependency dependency_;
 };
 
-}  // namespace pause
+}  // namespace wait
 }  // namespace mission_planning
 }  // namespace vtr

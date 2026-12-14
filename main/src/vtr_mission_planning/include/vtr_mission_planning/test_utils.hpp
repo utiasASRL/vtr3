@@ -18,6 +18,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include "vtr_mission_planning/mission_server/mission_server.hpp"
 #include "vtr_mission_planning/state_machine/state_machine.hpp"
 
@@ -93,12 +94,14 @@ struct TestCallback : public StateMachineCallback {
   PTR_TYPEDEFS(TestCallback);
   void stateSuccess() override {
     LOG(WARNING) << "State success has been notified!";
+    ++successes;
   }
   void publishDependency(const ActionDependency& dependency) override {
     LOG(WARNING) << "Publishing dependency " << dependency;
     published_dependencies.push_back(dependency);
   }
   std::vector<ActionDependency> published_dependencies;
+  std::atomic<int> successes{0};
 };
 
 struct TestStateMachine : public StateMachineInterface {
@@ -154,6 +157,7 @@ struct TestGoalHandle {
   std::list<tactic::VertexId> path;
   std::string controller_name;
   ActionDependency dependency;
+  bool has_dependency = false;  ///< as in GoalHandle.msg: dependency ends the goal
 };
 
 }  // namespace mission_planning

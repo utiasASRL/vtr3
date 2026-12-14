@@ -16,11 +16,11 @@
  * \file spin.cpp
  * \author Luka Antonyshyn, Autonomous Space Robotics Lab (ASRL)
  */
-#include "vtr_mission_planning/state_machine/states/pause/spin.hpp"
+#include "vtr_mission_planning/state_machine/states/wait/spin.hpp"
 
 namespace vtr {
 namespace mission_planning {
-namespace pause {
+namespace wait {
 
 StateInterface::Ptr Spin::nextStep(
     const StateInterface &new_state) const {

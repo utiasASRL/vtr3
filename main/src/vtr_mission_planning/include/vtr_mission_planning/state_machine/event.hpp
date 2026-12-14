@@ -39,7 +39,7 @@ enum class Action : int8_t {
   EndGoal,  // User indication that a goal is complete (eg. mapping/repair is
            // done now)
   ForceAddVertex, // Add a vertex at the robot's current pose during a teach
-  ExitPause,    // Exit the pause state and resume previous activity
+  ExitWait,     // Exit the wait state and resume previous activity
 };
 
 std::ostream& operator<<(std::ostream& os, const Action& action);
@@ -54,8 +54,9 @@ enum class Signal : int8_t {
   // [teach::merge]
   AttemptClosure,  // Attempt to link back to the existing map
   ContinueTeach,    // Cannot merge or user has canceled merge, continue teaching
-  // [pause::wait_for_dependency]
-  DependencyReceived,  // An action dependency event has been received
+  // [any goal]
+  DependencyReceived,  // An action dependency event has been received: ends the goal
+                       // whose end event it is, if one is running
 };
 
 std::ostream& operator<<(std::ostream& os, const Signal& signal);
@@ -94,9 +95,8 @@ struct Event {
   static Event::Ptr StartMerge(const std::vector<VertexId>& match_window);
   static Event::Ptr StartRepeat(const std::list<VertexId>& waypoints);
   static Event::Ptr StartLocalize(const std::list<VertexId>& search_range);
-  static Event::Ptr StartPause();
+  static Event::Ptr StartWait();
   static Event::Ptr SwitchController(const std::string& new_controller);
-  static Event::Ptr StartWaitForDependency(const ActionDependency& dependency);
   static Event::Ptr DependencyReceived(const ActionDependency& dependency);
   static Event::Ptr PublishDependency(const ActionDependency& dependency);
 

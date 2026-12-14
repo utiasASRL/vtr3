@@ -77,7 +77,7 @@ void ROSMissionServer::handleCommand(
         return;
       }
 
-      if ((gh.type == GoalHandle::WAIT_FOR_DEPENDENCY || gh.type == GoalHandle::PUBLISH_DEPENDENCY) &&
+      if ((gh.has_dependency || gh.type == GoalHandle::PUBLISH_DEPENDENCY) &&
           gh.dependency.robot_id > 16) {
         CLOG(WARNING, "mission.server") << "Issued a dependency Target with invalid robot id "
                                         << int(gh.dependency.robot_id) << " - goal ignored";

@@ -190,7 +190,8 @@ def to_msg(kind, value):
     elif kind == "repeat":
         gh = GoalHandle(type=GoalHandle.REPEAT, waypoints=value)
     else:
-        gh = GoalHandle(type=GoalHandle.PUBLISH_DEPENDENCY if kind == "emit" else GoalHandle.WAIT_FOR_DEPENDENCY,
+                gh = GoalHandle(type=GoalHandle.PUBLISH_DEPENDENCY if kind == "emit" else GoalHandle.WAIT,
+                        has_dependency=kind != "emit",
                         dependency=ActionDependency(robot_id=value[0], event_hash=value[1]))
     return MissionCommand(type=MissionCommand.ADD_GOAL, goal_handle=gh)
 

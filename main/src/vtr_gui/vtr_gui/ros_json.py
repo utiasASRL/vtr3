@@ -25,11 +25,12 @@ GOAL_TYPES = {
     GoalHandle.REPEAT: "repeat",
     GoalHandle.LOCALIZE: "localize",
     GoalHandle.SELECT_CONTROLLER: "select",
-    GoalHandle.PAUSE: "pause",
-    GoalHandle.WAIT_FOR_DEPENDENCY: "wait",
+    GoalHandle.WAIT: "pause",  # a wait with no event: until cancelled
     GoalHandle.PUBLISH_DEPENDENCY: "publish",
 }
 GOAL_TYPE_IDS = {v: k for k, v in GOAL_TYPES.items()}
+# "wait" (for an event) is a WAIT with a dependency
+GOAL_TYPE_IDS["wait"] = GoalHandle.WAIT
 
 SERVER_STATES = {
     ServerState.EMPTY: "EMPTY",
@@ -101,14 +102,23 @@ def dependency_from_ros(d):
 
 
 def goal_handle_from_ros(gh):
+    """A goal as the GUI sees it. The message has one dependency field: a publish goal's
+    event, or, flagged by has_dependency, the event that ends any other goal early (a
+    WAIT ending on one is a "wait"). In JSON a wait's event is its "dependency" and any
+    other goal's is its "end_event", as before."""
+    publish = gh.type == GoalHandle.PUBLISH_DEPENDENCY
+    ends = not publish and gh.has_dependency
+    wait = ends and gh.type == GoalHandle.WAIT
     return {
         "id": [int(x) for x in gh.id],
-        "type": GOAL_TYPES.get(gh.type, "unknown"),
+        "type": "wait" if wait else GOAL_TYPES.get(gh.type, "unknown"),
         "pause_before": gh.pause_before / 1000.0,
         "pause_after": gh.pause_after / 1000.0,
         "waypoints": [int(x) for x in gh.waypoints],
         "controller": gh.controller_name,
         "dependency": dependency_from_ros(gh.dependency),
+        # the event that ends this goal early, as a success, or None
+        "end_event": dependency_from_ros(gh.dependency) if ends else None,
     }
 
 
@@ -123,7 +133,8 @@ def server_state_from_ros(s):
 
 # ---------------------------------------------------------------- browser -> ROS
 def add_goal_to_ros(data):
-    """{type, waypoints?, pause_before?, pause_after? (s), controller?, dependency?: {robot_id, hash}}"""
+    """{type, waypoints?, pause_before?, pause_after? (s), controller?, dependency?: {robot_id, hash},
+    end_event?: {robot_id, hash}: end the goal early, as a success, once that event is received}"""
     if data.get("type") not in GOAL_TYPE_IDS:
         raise ValueError(f"unknown goal type {data.get('type')!r}")
     cmd = MissionCommand()
@@ -134,9 +145,17 @@ def add_goal_to_ros(data):
     gh.pause_after = int(float(data.get("pause_after", 0)) * 1000)
     gh.waypoints = [int(v) for v in data.get("waypoints", [])]
     gh.controller_name = str(data.get("controller", ""))
-    dep = data.get("dependency") or {}
-    gh.dependency.robot_id = int(dep.get("robot_id", 0))
-    gh.dependency.event_hash = int(dep.get("hash", 0))
+    # one dependency field: a publish goal's event, a wait's event, or any other goal's end event
+    if data["type"] in ("publish", "wait"):
+        dep = data.get("dependency")
+        if not dep:
+            raise ValueError(f"a {data['type']} goal needs a dependency")
+    else:
+        dep = data.get("end_event")
+    if dep:
+        gh.has_dependency = data["type"] != "publish"
+        gh.dependency.robot_id = int(dep["robot_id"])
+        gh.dependency.event_hash = int(dep["hash"])
     return cmd
 
 

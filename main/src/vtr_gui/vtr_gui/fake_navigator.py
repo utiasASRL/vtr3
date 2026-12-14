@@ -311,6 +311,13 @@ class FakeNavigator(Node):
     self._end_current()
     self._publish_server()
 
+  @staticmethod
+  def _end_event(g):
+    """The event that ends goal g early, as a success (a publish goal's is the one it raises)."""
+    if g.type == GoalHandle.PUBLISH_DEPENDENCY or not g.has_dependency:
+      return None
+    return (g.dependency.robot_id, g.dependency.event_hash)
+
   def _step(self):
     dt = 1.0 / RATE
     self.robot_pub.publish(self._robot_msg())
@@ -319,7 +326,11 @@ class FakeNavigator(Node):
     g = self.goals[0]
     self.phase_t += dt
     if self.goal_state == ServerState.STARTING:
-      if self.phase_t >= 0.5 + g.pause_before / 1000.0:
+      if self.phase_t >= 0.5 + g.pause_before / 1000.0 and self._end_event(g) in self.events:
+        # as in VTR, a goal whose end event has already happened is finished without starting
+        self.goal_state, self.phase_t = ServerState.FINISHING, 0.0
+        self._publish_server()
+      elif self.phase_t >= 0.5 + g.pause_before / 1000.0:
         self.goal_state, self.phase_t = ServerState.RUNNING, 0.0
         if g.type == GoalHandle.REPEAT:
           path = [self.vertex]
@@ -349,13 +360,13 @@ class FakeNavigator(Node):
     elif g.type == GoalHandle.PUBLISH_DEPENDENCY:
       self.dep_pub.publish(ActionDependency(robot_id=g.dependency.robot_id, event_hash=g.dependency.event_hash))
       done = True
-    elif g.type == GoalHandle.WAIT_FOR_DEPENDENCY:
-      done = (g.dependency.robot_id, g.dependency.event_hash) in self.events
     elif g.type == GoalHandle.REPEAT:
       done = self._drive(dt)
     elif g.type == GoalHandle.TEACH:
       self._teach_step(dt)
-    # PAUSE holds until cancelled
+    # WAIT holds until cancelled; any goal ends early on its end event (a wait only on it)
+    if self._end_event(g) in self.events:
+      done = True
     if done:
       self.goal_state, self.phase_t = ServerState.FINISHING, 0.0
       self._publish_server()
