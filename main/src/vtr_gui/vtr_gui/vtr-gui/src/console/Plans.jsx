@@ -24,6 +24,14 @@ const SHAPES = {
   star: <path d="M7 1.2l1.75 3.7 4.05.5-3 2.8.8 4L7 10.25 3.4 12.2l.8-4-3-2.8 4.05-.5z" />,
   hexagon: <path d="M4.1 1.8h5.8L12.8 7l-2.9 5.2H4.1L1.2 7z" />,
 };
+/** The events a goal names: a wait's or publish's own, and the event that ends any goal early. */
+function goalEvents(g) {
+  const evs = [];
+  if ((g.type === "wait" || g.type === "publish") && g.dependency) evs.push(g.dependency);
+  if (g.end_event && g.type !== "wait") evs.push(g.end_event);
+  return evs;
+}
+
 export function Badge({ dep }) {
   const key = depKey(dep), st = eventStyle(S.evStyles, key), seen = S.events.has(key);
   const src = robotByAdg(dep.robot_id);
@@ -361,7 +369,7 @@ function GoalRow({ r, g, status, staged }) {
   if (cur && g.type === "repeat" && r.route && r.route.ids.length > 1 && r.robot && r.robot.index >= 0) {
     prog = <div className="prog"><i style={{ width: `${Math.min(100, (100 * r.robot.index) / (r.route.ids.length - 1))}%` }} /></div>;
   }
-  const hl = S.ui.hoverDep && g.dependency && (g.type === "wait" || g.type === "publish") && depKey(g.dependency) === S.ui.hoverDep;
+  const hl = S.ui.hoverDep && goalEvents(g).some((d) => depKey(d) === S.ui.hoverDep);
   const hlColor = hl ? eventStyle(S.evStyles, S.ui.hoverDep).color : undefined;
   return (
     <li className={`goal ${cls}${hl ? " hl" : ""}`} style={hl ? { "--hl": hlColor } : undefined} title={full + timing + phase}>
@@ -730,7 +738,7 @@ function knownEvents() {
   const keys = new Map();
   for (const h of S.hosts) {
     const r = S.robots[h];
-    for (const g of [...r.history, ...queuedGoals(r)]) if (g.type === "wait" || g.type === "publish") keys.set(depKey(g.dependency), g.dependency);
+    for (const g of [...r.history, ...queuedGoals(r)]) for (const d of goalEvents(g)) keys.set(depKey(d), d);
   }
   for (const [k, e] of S.events) keys.set(k, e);
   const sorted = [...keys.entries()].sort(([, a], [, b]) => a.robot_id - b.robot_id || cmpHash(a.hash, b.hash));
