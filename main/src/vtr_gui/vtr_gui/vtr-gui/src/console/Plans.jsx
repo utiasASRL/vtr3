@@ -632,7 +632,8 @@ function Card({ r }) {
   const [label, cls] = pill(r);
   const cur = currentGoal(r);
   const next = cur || queuedGoals(r)[0];
-  const queued = queuedGoals(r).length - (cur ? 1 : 0);
+  // goals after the one shown as now/next
+  const queued = Math.max(0, queuedGoals(r).length - 1);
   // the pill already says what a running localize is doing
   let goal = null;
   if (next && !(cur && cur.type === "localize")) {
