@@ -118,7 +118,9 @@ function onServer(r, s) {
       if (now.has(k)) continue;
       const wasCurrent = k === prevCurrent && prev.server_state !== "EMPTY";
       const cancelled = r.clearing || r.cancelled.has(k);
-      if (cancelled && !wasCurrent) continue;            // a queued goal that was removed
+      // a queued goal removed on its own just leaves the queue; clearing the whole plan
+      // keeps every goal it cancelled, struck through, so the plan that was dropped stays visible
+      if (cancelled && !wasCurrent && !r.clearing) continue;
       r.history.push({ ...g, status: cancelled ? "cancelled" : "done" });
     }
     if (r.history.length > 60) r.history.splice(0, r.history.length - 60);

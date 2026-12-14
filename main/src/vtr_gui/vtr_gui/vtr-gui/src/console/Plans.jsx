@@ -574,7 +574,7 @@ function RobotActions({ r }) {
     <div className="lane-actions">
       {live && n > 0 && <button className="btn small primary" onClick={() => send(r, "command/begin_goals")}>Begin{n > 1 ? ` ${n}` : ""}</button>}
       {live && running && <button className="btn small" onClick={() => send(r, "command/pause", { pause: !paused })}>{paused ? "Resume" : "Pause"}</button>}
-      {live && s && s.goals.length > 0 && <ClearButton id={r.host} label="Clear" onClear={() => clearRobot(r)} />}
+      {live && s && s.goals.length > 0 && <ClearButton id={r.host} label="Cancel" onClear={() => clearRobot(r)} />}
     </div>
   );
 }
