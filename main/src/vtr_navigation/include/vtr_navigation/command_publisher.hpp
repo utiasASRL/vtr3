@@ -18,6 +18,8 @@
  */
 #pragma once
 
+#include <atomic>
+
 #include "rclcpp/rclcpp.hpp"
 
 #include "geometry_msgs/msg/twist.hpp"
@@ -36,9 +38,18 @@ class CommandPublisher : public path_planning::BasePathPlanner::Callback {
   tactic::Timestamp getCurrentTime() const override;
   void commandReceived(const Command& command) override;
 
+  /**
+   * \brief While held, every command published is zero, so the robot stops where it is
+   * and stays stopped; the path planner keeps running, so releasing it carries on along
+   * the same route. Holding publishes a zero command at once, without waiting for the
+   * planner's next one.
+   */
+  void setHold(bool hold);
+
  private:
   const rclcpp::Node::SharedPtr node_;
   rclcpp::Publisher<Command>::SharedPtr command_pub_;
+  std::atomic<bool> hold_{false};
 };
 
 }  // namespace navigation

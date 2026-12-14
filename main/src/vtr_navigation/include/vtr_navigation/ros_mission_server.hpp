@@ -18,6 +18,8 @@
  */
 #pragma once
 
+#include <functional>
+
 #include <boost/uuid/uuid.hpp>             // uuid class
 #include <boost/uuid/uuid_generators.hpp>  // generators
 #include <boost/uuid/uuid_io.hpp>          // streaming operators etc.
@@ -124,6 +126,14 @@ class ROSMissionServer : public mission_planning::MissionServer<
   void start(const std::shared_ptr<rclcpp::Node>& node,
              const mission_planning::StateMachineInterface::Ptr& state_machine);
 
+  /**
+   * \brief Called with true whenever the server is paused (Paused, or PendingPause during a
+   * goal) and false otherwise, to stop the robot at once. The mission server on its own only
+   * pauses between goals: a repeat would carry on to its end. Called with the server's lock
+   * held, so it must return quickly and not call back into the server. Set before start().
+   */
+  void setPauseCallback(std::function<void(bool)> callback) { pause_callback_ = std::move(callback); }
+
   /// ROS callbacks
  private:
   void handleCommand(const MissionCommandMsg::SharedPtr);
@@ -148,6 +158,7 @@ class ROSMissionServer : public mission_planning::MissionServer<
  private:
   /** \brief cached server state message, protected by mission server mutex */
   ServerStateMsg server_state_msg_;
+  std::function<void(bool)> pause_callback_;
 };
 
 }  // namespace navigation

@@ -187,6 +187,10 @@ void ROSMissionServer::serverStateChanged() {
       server_state_msg_.server_state = ServerStateMsg::CRASHED;
 
   }
+  // hold the robot exactly while the server is paused, however it got there or left
+  if (pause_callback_)
+    pause_callback_(current_server_state_ == mission_planning::ServerState::Paused ||
+                    current_server_state_ == mission_planning::ServerState::PendingPause);
   //
   if (server_state_pub_) server_state_pub_->publish(server_state_msg_);
 }
