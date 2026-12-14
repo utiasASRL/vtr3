@@ -91,7 +91,7 @@ function pill(r) {
   if (!s) return ["Idle", "idle"];
   if (s.server_state === "CRASHED") return ["Crashed", "bad"];
   if (s.server_state === "PAUSED" || s.server_state === "PENDING_PAUSE") return ["Paused", "pause"];
-  if (s.server_state === "EMPTY") return s.goals.length ? [`Ready · ${s.goals.length} new`, "idle"] : ["Idle", "idle"];
+  if (s.server_state === "EMPTY") return s.goals.length ? ["Ready", "idle"] : ["Idle", "idle"];
   const cur = currentGoal(r);
   if (!cur) return ["Running", "ok"];
   if (cur.type === "localize") return localizeSucceeded(r) ? ["Check position", "wait"] : ["Localizing", "ok"];
@@ -572,9 +572,9 @@ function RobotActions({ r }) {
   const paused = s && (s.server_state === "PAUSED" || s.server_state === "PENDING_PAUSE");
   return (
     <div className="lane-actions">
-      {live && n > 0 && <button className="btn small primary" onClick={() => send(r, "command/begin_goals")}>Begin{n > 1 ? ` ${n}` : ""}</button>}
+      {live && n > 0 && <button className="btn small primary" onClick={() => send(r, "command/begin_goals")}>Begin {n}</button>}
       {live && running && <button className="btn small" onClick={() => send(r, "command/pause", { pause: !paused })}>{paused ? "Resume" : "Pause"}</button>}
-      {live && s && s.goals.length > 0 && <ClearButton id={r.host} label="Cancel" onClear={() => clearRobot(r)} />}
+      {live && s && s.goals.length > 0 && <ClearButton id={r.host} label={`Cancel ${s.goals.length}`} onClear={() => clearRobot(r)} />}
     </div>
   );
 }
