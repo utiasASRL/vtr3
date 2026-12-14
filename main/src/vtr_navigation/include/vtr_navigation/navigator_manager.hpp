@@ -49,6 +49,11 @@ namespace navigation {
  * If `data_dir` is set when the process starts, the manager configures and
  * activates itself, as the navigator always did. The `status` parameter describes
  * the last transition, for the GUI.
+ *
+ * If the previous process died (see crash_report.hpp), the `last_error*` parameters
+ * say why and on which graph, and the manager waits to be told what to load instead
+ * of loading `data_dir` again, which could crash it the same way. They are cleared by
+ * the next successful load, or by setting `last_error` to "".
  */
 class NavigatorManager : public rclcpp_lifecycle::LifecycleNode {
  public:
@@ -71,6 +76,7 @@ class NavigatorManager : public rclcpp_lifecycle::LifecycleNode {
  private:
   void setStatus(const std::string& status);
   void configureLogs(const std::string& data_dir);
+  void clearLastError();
 
   rclcpp::Node::SharedPtr nav_node_;
   std::unique_ptr<Navigator> navigator_;

@@ -116,7 +116,9 @@ export default function Console() {
           <div className="map-wrap">
             <PoseGraph store={store} />
             {!graph && canChoose && <div className="map-empty">
-              <p>{primary ? `${displayName(primary)} has no pose graph loaded.` : "No robot has a pose graph loaded."}</p>
+              <p>{!primary ? "No robot has a pose graph loaded."
+                : setupOf(primary).error ? `${displayName(primary)}'s navigator crashed. Reload its graph from its card, or choose one.`
+                : `${displayName(primary)} has no pose graph loaded.`}</p>
               <button className="btn primary" onClick={() => openSetup()}>Choose a pose graph</button>
             </div>}
           </div>

@@ -24,7 +24,7 @@ browser connects to each robot it monitors, so there is no host robot.
 The bridge starts without the navigator and reattaches when it comes up.
 
 Socket.IO events sent to the browser:
-  robot/info       {name, hostname, namespace, online, controllers}
+  robot/info       {name, hostname, namespace, online, controllers, setup}
   snapshot         {info, graph, robot, server, route, map_info, events}  (on connect)
   graph/state, graph/update, robot/state, route, map_info, adg/event
   server/state     its goals, plus `session`, which changes when the navigator restarts
@@ -35,6 +35,7 @@ Commands accepted (each replies with {ok, error?}):
   command/move_graph {lat, lng, theta, scale}: the absolute alignment wanted
   command/annotate_route {ids, type}: corridor type 0..6 on those vertices
   setup/graphs, setup/load {path, new}, setup/unload   (choose the pose graph)
+  setup/reload, setup/dismiss_error   (after the navigator crashed; see robot/info's setup.error)
 """
 
 import io
@@ -114,7 +115,8 @@ class BridgeNode(Node):
     self.nav_session = 0
     self._server_pub_gids = set()
     # navigator lifecycle (navigator_manager): available is False for a navigator started without it
-    self.setup = {"available": False, "state": "unknown", "status": "", "data_dir": ""}
+    # error: why the last navigator process died, {message, data_dir, path, time}, or None
+    self.setup = {"available": False, "state": "unknown", "status": "", "data_dir": "", "error": None}
     self._setup_busy = threading.Lock()
 
     self.create_subscription(GraphState, "graph_state", self._on_graph_state, 10, callback_group=group)
@@ -206,13 +208,15 @@ class BridgeNode(Node):
       if online:
         threading.Thread(target=self._refresh_and_push, daemon=True).start()
         return
-      if self.setup["state"] == "unconfigured":
-        # the graph was unloaded on purpose: forget it so the console clears the map
-        with self._lock:
-          self.cache = {k: None for k in self.cache}
-        self._emit("snapshot", self.snapshot())
-        return
       setup_changed = True
+    if not online and self.setup["state"] == "unconfigured" and self.cache["graph"] is not None:
+      # No graph is loaded: it was unloaded on purpose, or the navigator crashed and came
+      # back empty (its manager was gone meanwhile, so this can come a few seconds later).
+      # Forget the old one so the console clears the map.
+      with self._lock:
+        self.cache = {k: None for k in self.cache}
+      self._emit("snapshot", self.snapshot())
+      return
     if setup_changed:
       self._emit("robot/info", self.info())
 
@@ -222,14 +226,21 @@ class BridgeNode(Node):
     before = dict(self.setup)
     res = self._call(self._lc_get, GetState.Request())
     if res is None:
-      self.setup = {"available": False, "state": "unknown", "status": "", "data_dir": ""}
+      # keep a crash report seen before: the manager is gone while the navigator restarts
+      self.setup = {"available": False, "state": "unknown", "status": "", "data_dir": "", "error": before.get("error")}
     else:
       self.setup["available"] = True
       self.setup["state"] = res.current_state.label
-      params = self._call(self._mgr_get, GetParameters.Request(names=["status", "loaded_data_dir"]))
-      if params is not None and len(params.values) == 2:
-        self.setup["status"] = params.values[0].string_value
-        self.setup["data_dir"] = self._rel(params.values[1].string_value) if params.values[1].string_value else ""
+      names = ["status", "loaded_data_dir", "last_error", "last_error_data_dir", "last_error_time"]
+      params = self._call(self._mgr_get, GetParameters.Request(names=names))
+      if params is not None and len(params.values) == len(names):
+        v = params.values
+        self.setup["status"] = v[0].string_value
+        self.setup["data_dir"] = self._rel(v[1].string_value) if v[1].string_value else ""
+        # a manager older than the crash report has no last_error: its values are NOT_SET and empty
+        self.setup["error"] = {"message": v[2].string_value, "path": v[3].string_value,
+                               "data_dir": self._rel(v[3].string_value) if v[3].string_value else "",
+                               "time": int(v[4].integer_value)} if v[2].string_value else None
     return self.setup != before
 
   def _rel(self, path):
@@ -287,11 +298,14 @@ class BridgeNode(Node):
     path = osp.realpath(osp.join(root, rel_path))
     if not (path == root or path.startswith(root + os.sep)):
       raise ValueError("only folders inside the graph root can be loaded")
+    self._load_path(path, new_graph)
+
+  def _load_path(self, path, new_graph):
     has_graph = osp.isdir(osp.join(path, "graph"))
     if new_graph and has_graph:
-      raise ValueError(f"{rel_path} already holds a pose graph")
+      raise ValueError(f"{self._rel(path)} already holds a pose graph")
     if not new_graph and not has_graph:
-      raise ValueError(f"{rel_path} holds no pose graph")
+      raise ValueError(f"{self._rel(path)} holds no pose graph")
     if not self._setup_busy.acquire(blocking=False):
       raise RuntimeError("a pose graph is already being loaded or unloaded")
     try:
@@ -310,6 +324,24 @@ class BridgeNode(Node):
     # the navigator can come back before the 1 Hz online check notices it went away, so
     # re-read its state rather than keep what the previous navigator last published
     self._refresh_and_push()
+
+  def reload_after_crash(self):
+    """Load the pose graph the navigator had when it crashed, as last saved: at the end of
+    its last finished run. One that never finished a run has nothing saved, so it starts anew."""
+    err = self.setup.get("error")
+    if not err:
+      raise RuntimeError("the navigator has not crashed")
+    if not err["path"]:
+      raise RuntimeError("no pose graph was loaded when the navigator crashed; choose one")
+    if not self.setup["available"]:
+      raise RuntimeError("the navigator has not restarted yet")
+    # the folder the robot itself had loaded, even outside graph_root (given at launch)
+    self._load_path(osp.realpath(err["path"]), not osp.isdir(osp.join(err["path"], "graph")))
+
+  def dismiss_error(self):
+    self._set_manager_params(last_error="")
+    self._poll_setup()
+    self._emit("robot/info", self.info())
 
   def unload_graph(self):
     if not self._setup_busy.acquire(blocking=False):
@@ -549,6 +581,8 @@ def make_app(node_ref):
   setup_handler("setup/graphs", lambda n, d: n.list_graphs())
   setup_handler("setup/load", lambda n, d: n.load_graph(str(d["path"]), bool(d.get("new", False))))
   setup_handler("setup/unload", lambda n, d: n.unload_graph())
+  setup_handler("setup/reload", lambda n, d: n.reload_after_crash())
+  setup_handler("setup/dismiss_error", lambda n, d: n.dismiss_error())
 
   return app, sio
 

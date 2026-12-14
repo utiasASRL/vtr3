@@ -103,6 +103,11 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .lane-head .lane-actions { min-height: 25px; }
 .lane-head .lane-stats { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
 .lost-note { font-size: 13px; color: var(--bad); }
+/* the navigator crashed: why, and reload */
+.crash-note { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--bad); border-left-width: 4px; border-radius: 6px; background: color-mix(in srgb, var(--bad) 8%, var(--panel)); display: grid; gap: 5px; }
+.crash-head { font-size: 13.5px; font-weight: 600; color: var(--bad); }
+.crash-msg { font-size: 12.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow: auto; }
+.crash-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .conn-ic { display: inline-flex; width: 14px; height: 14px; flex: none; }
 .conn-ic svg { width: 14px; height: 14px; }
 

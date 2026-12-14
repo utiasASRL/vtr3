@@ -30,6 +30,42 @@ export function openSetup(host = null) {
   touch();
 }
 
+/**
+ * Why the robot's navigator last died, and a way back: reload the graph it had, as saved at
+ * the end of its last finished run. The navigator restarts on its own with no graph loaded.
+ */
+export function CrashNote({ r }) {
+  const [busy, setBusy] = useState(false);
+  const st = setupOf(r), err = st.error;
+  if (!err || r.conn !== "connected") return null;
+  const name = err.data_dir ? baseName(err.data_dir) : null;
+  const restarting = !st.available;
+  const reload = async () => {
+    setBusy(true);
+    const res = await call(r, "setup/reload", {}, LOAD_MS);
+    setBusy(false);
+    toast(res.ok ? `Reloaded ${name} on ${displayName(r)}.` : `${displayName(r)}: ${res.error}`);
+  };
+  const dismiss = async () => {
+    const res = await call(r, "setup/dismiss_error", {});
+    if (!res.ok) toast(`${displayName(r)}: ${res.error}`);
+  };
+  return (
+    <div className="crash-note" role="alert" onClick={(e) => e.stopPropagation()}>
+      <div className="crash-head">Navigator crashed{err.time ? ` at ${new Date(err.time * 1000).toLocaleTimeString()}` : ""}
+        {name && <> on <span className="mono" title={err.path}>{name}</span></>}</div>
+      <div className="crash-msg mono">{err.message}</div>
+      <div className="crash-actions">
+        {name && <button className="btn small primary" disabled={busy || restarting}
+          title="Load this graph again as it was saved at the end of its last finished run. The run in progress when it crashed is lost."
+          onClick={reload}>{busy ? "Reloading…" : restarting ? "Restarting…" : `Reload ${name}`}</button>}
+        <button className="btn small" disabled={busy || restarting} onClick={() => openSetup(r.host)}>Choose Graph…</button>
+        <button className="btn small" disabled={busy} title="Hide this message" onClick={dismiss}>Dismiss</button>
+      </div>
+    </div>
+  );
+}
+
 function ago(mtime) {
   const s = Date.now() / 1000 - mtime;
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;

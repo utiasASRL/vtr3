@@ -17,11 +17,13 @@
  */
 #include "vtr_navigation/navigator_manager.hpp"
 
+#include <cstdlib>
 #include <filesystem>
 
 #include "vtr_common/timing/utils.hpp"
 #include "vtr_common/utils/filesystem.hpp"
 #include "vtr_logging/logging_init.hpp"
+#include "vtr_navigation/crash_report.hpp"
 
 namespace fs = std::filesystem;
 
@@ -40,9 +42,32 @@ NavigatorManager::NavigatorManager(const rclcpp::NodeOptions& options)
   declare_parameter<std::vector<std::string>>("log_enabled", std::vector<std::string>{});
   declare_parameter<std::string>("status", "No pose graph loaded");
   declare_parameter<std::string>("loaded_data_dir", "");
+  // why the previous navigator process died, if it did
+  declare_parameter<std::string>("last_error", "");
+  declare_parameter<std::string>("last_error_data_dir", "");
+  declare_parameter<int64_t>("last_error_time", 0);
+  // one crash file per navigator namespace, so robots sharing a machine don't mix them up
+  std::string ns = get_namespace();
+  for (auto& c : ns) if (c == '/') c = '_';
+  const char* tmp = std::getenv("VTRTEMP");
+  const auto crash_file = declare_parameter<std::string>(
+      "crash_file", (fs::path(tmp && *tmp ? tmp : "/tmp") / ("vtr_navigator_crash" + ns + ".txt")).string());
 
   // console logging until a graph is loaded and there is a folder to log into
   configureLogs("");
+
+  const auto crash = takeCrashReport(crash_file);
+  installCrashHandlers(crash_file);
+  if (crash) {
+    set_parameters({rclcpp::Parameter("last_error", crash->message),
+                    rclcpp::Parameter("last_error_data_dir", crash->data_dir),
+                    rclcpp::Parameter("last_error_time", static_cast<int64_t>(crash->time))});
+    CLOG(ERROR, "navigation") << "The previous navigator process died"
+                              << (crash->data_dir.empty() ? "" : " on " + crash->data_dir) << ": " << crash->message;
+    // don't load the graph it died on again without being asked: it may die the same way
+    setStatus("The navigator crashed; choose a pose graph to load");
+    return;
+  }
 
   // a data_dir given at launch loads straight away, as the navigator always did
   if (!get_parameter("data_dir").as_string().empty()) {
@@ -58,6 +83,11 @@ NavigatorManager::~NavigatorManager() { unload(); }
 void NavigatorManager::setStatus(const std::string& status) {
   CLOG(INFO, "navigation") << "Navigator manager: " << status;
   if (rclcpp::ok()) set_parameter(rclcpp::Parameter("status", status));
+}
+
+void NavigatorManager::clearLastError() {
+  set_parameters({rclcpp::Parameter("last_error", ""), rclcpp::Parameter("last_error_data_dir", ""),
+                  rclcpp::Parameter("last_error_time", int64_t(0))});
 }
 
 void NavigatorManager::configureLogs(const std::string& data_dir) {
@@ -92,6 +122,7 @@ auto NavigatorManager::on_configure(const rclcpp_lifecycle::State&) -> CallbackR
 
   configureLogs(data_dir);
   setStatus("Loading the pose graph in " + data_dir);
+  setCrashContext(data_dir);
   try {
     // the navigator reads its graph location from its own parameters
     rclcpp::NodeOptions options;
@@ -103,6 +134,7 @@ auto NavigatorManager::on_configure(const rclcpp_lifecycle::State&) -> CallbackR
   } catch (const std::exception& e) {
     navigator_.reset();
     nav_node_.reset();
+    setCrashContext("");
     setStatus(std::string("Failed to start the navigator: ") + e.what());
     return CallbackReturn::FAILURE;
   }
@@ -114,6 +146,7 @@ auto NavigatorManager::on_configure(const rclcpp_lifecycle::State&) -> CallbackR
   nav_thread_ = std::thread([executor = nav_executor_] { executor->spin(); });
 
   set_parameter(rclcpp::Parameter("loaded_data_dir", data_dir));
+  clearLastError();
   setStatus(std::string(new_graph ? "Started a new pose graph in " : "Loaded the pose graph in ") + data_dir);
   return CallbackReturn::SUCCESS;
 }
@@ -165,6 +198,7 @@ void NavigatorManager::unload() {
                                 << " time(s) after unloading; something kept a pointer to it.";
   }
   nav_node_.reset();
+  setCrashContext("");
   // after Ctrl-C the context is already shut down and parameters can't be published
   if (rclcpp::ok()) set_parameter(rclcpp::Parameter("loaded_data_dir", ""));
 }

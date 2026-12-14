@@ -17,6 +17,10 @@ def generate_launch_description():
         "namespace": f'{robot_name}/vtr',
         "executable": 'vtr_navigation',
         "output": 'screen',
+        # a navigator that dies (uncaught exception, segfault) records why and is restarted
+        # with no graph loaded; the mission console shows the reason and offers to reload
+        "respawn": True,
+        "respawn_delay": 2.0,
         #"prefix": 'xterm -e gdb -ex run --args',
     }
 

@@ -13,7 +13,7 @@ import {
 } from "./store";
 import { depKey, distance, eventStyle, goalKey } from "./util";
 import { clampHalf, corridorHalfWidth, corridorIds, corridorType, graphRoot } from "./PoseGraph";
-import { setupOf } from "./Setup";
+import { CrashNote, setupOf } from "./Setup";
 
 // ------------------------------------------------------------------ small pieces
 const SHAPES = {
@@ -83,6 +83,7 @@ function pill(r) {
   if (r.conn === "lost") return ["Link lost", "bad"];
   if (!r.online) {
     const st = setupOf(r);
+    if (st.error) return [st.available ? "Crashed" : "Restarting", "bad"];
     if (st.available) return st.state === "unconfigured" ? ["No graph", "idle"] : ["Loading graph", "pause"];
     return ["Navigator off", "bad"];
   }
@@ -589,6 +590,7 @@ function OffGraph({ r, lane }) {
         <RobotTitle r={r} removable={!lane} />
         <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span></div>
         <div className="off-note">{why} Not controlled here.</div>
+        <CrashNote r={r} />
       </div>
     </div>
   );
@@ -606,6 +608,7 @@ function Lane({ r }) {
         <RobotTitle r={r} />
         <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="mono">{where(r)}</span></div>
         {r.conn === "lost" && <div className="lost-note">Last known state, {Math.floor((Date.now() - r.lostAt) / 1000)} s old. Retrying.</div>}
+        <CrashNote r={r} />
         <RobotActions r={r} />
       </div>
       <ol className="goals">
@@ -639,6 +642,7 @@ function Card({ r }) {
       <RobotTitle r={r} removable />
       <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="count">{queued} queued</span></div>
       <div className="now"><span className="lbl">{where(r)}</span>{now}</div>
+      <CrashNote r={r} />
       <MergeControls r={r} />
       <SelectPosition r={r} />
     </div>
