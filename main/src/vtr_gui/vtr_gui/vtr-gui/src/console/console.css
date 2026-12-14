@@ -80,8 +80,13 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .sum .now .lbl { color: var(--muted); font-size: 12.5px; flex: none; }
 .sum .now .txt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .sum .now .mono { font-size: 12.5px; color: var(--muted); }
-.sum .count { font-size: 12.5px; color: var(--muted); }
-.rm { border: 0; background: transparent; color: var(--muted); width: 18px; height: 18px; border-radius: 4px; cursor: pointer; font-size: 16px; line-height: 1; padding: 0; margin-right: -3px; }
+.sum .count { font-size: 12.5px; color: var(--muted); flex: none; }
+/* telling the robot where it is: one step at a time */
+.sum .pos { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; font-size: 13.5px; }
+.sum .pos-q { flex: 1 1 auto; }
+.sum .pos-btns { display: flex; gap: 6px; }
+.sum > .btn { justify-self: start; }
+.rm { border: 0; background: transparent; color: var(--muted); width: 18px; height: 18px; border-radius: 4px; cursor: pointer; font-size: 16px; line-height: 1; padding: 0; margin-left: auto; margin-right: -3px; }
 .rm:hover { background: var(--panel); color: var(--ink); }
 
 .board-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }

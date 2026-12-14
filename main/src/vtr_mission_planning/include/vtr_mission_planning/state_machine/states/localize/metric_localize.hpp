@@ -37,6 +37,14 @@ class MetricLocalize : public Localize {
   void onExit(StateMachine &, StateInterface &) override;
   void onEntry(StateMachine &, StateInterface &) override;
   // clang-format on
+
+ private:
+  /**
+   * Whether the operator accepted the localization (Signal::AttemptClosure, the
+   * CONFIRM_MERGE command): only then is the localize run connected to the graph on exit.
+   * Cancelling the goal rejects it, so a localization in the wrong place adds no edge.
+   */
+  bool accepted_ = false;
 };
 
 }  // namespace repeat

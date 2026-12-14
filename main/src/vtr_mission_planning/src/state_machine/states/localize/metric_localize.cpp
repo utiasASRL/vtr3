@@ -39,6 +39,15 @@ void MetricLocalize::processGoals(StateMachine &state_machine,
   switch (event.signal) {
     case Signal::Continue:
       break;
+    case Signal::AttemptClosure:
+      // accept the localization: connect to the graph and end the goal
+      if (getTactic(state_machine)->isLocalized()) {
+        accepted_ = true;
+        return Parent::processGoals(state_machine, Event(Action::EndGoal));
+      }
+      // not an exception: one would bring the whole navigator down
+      CLOG(WARNING, "mission.state_machine") << "Ignoring a request to accept the localization: not localized";
+      return;
     default:
       return Parent::processGoals(state_machine, event);
   }
@@ -61,15 +70,14 @@ void MetricLocalize::onExit(StateMachine &state_machine,
   // Note: This is called *before* we call up the tree, as we destruct from
   // leaves to root
 
-  // The goal ends the same way whether it localized or was cancelled. Only a successful
-  // localization gives a trunk vertex and a transform to it worth an edge; without one the
-  // chain's branch and T_twig_branch are stale or unset, so connecting would add a bogus
-  // edge. Check before setPath, which resets the chain.
+  // Connect only a localization the operator accepted. A cancelled goal is a rejection, or
+  // gave up before localizing; either way the chain's branch and T_twig_branch may be wrong
+  // or unset, and connecting would add a bogus edge. Check before setPath, which resets the chain.
   auto tactic = getTactic(state_machine);
-  if (tactic->isLocalized())
+  if (accepted_ && tactic->isLocalized())
     tactic->connectToTrunk(false);
   else
-    CLOG(WARNING, "mission.state_machine") << "Leaving localize without having localized; not connecting to the graph";
+    CLOG(WARNING, "mission.state_machine") << "Leaving localize without an accepted localization; not connecting to the graph";
   tactic->setPath(PathType(), 0, tactic::EdgeTransform(true), false);
 
 

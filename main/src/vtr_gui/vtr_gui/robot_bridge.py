@@ -30,7 +30,7 @@ Socket.IO events sent to the browser:
   server/state     its goals, plus `session`, which changes when the navigator restarts
 Commands accepted (each replies with {ok, error?}):
   command/add_goal, command/cancel_goal, command/begin_goals, command/pause,
-  command/localize, command/start_merge, command/confirm_merge,
+  command/localize, command/start_merge, command/confirm_merge, command/confirm_localize,
   command/continue_teach, command/update_waypoint,
   command/move_graph {lat, lng, theta, scale}: the absolute alignment wanted
   command/annotate_route {ids, type}: corridor type 0..6 on those vertices
@@ -562,6 +562,9 @@ def make_app(node_ref):
   command("command/start_merge", lambda d: rj.simple_command(MissionCommand.START_MERGE,
                                                              window=[int(v) for v in d["window"]]))
   command("command/confirm_merge", lambda d: rj.simple_command(MissionCommand.CONFIRM_MERGE))
+  # accepting a localize goal's result is the same closure signal as confirming a merge:
+  # it connects the robot's run to the graph and ends the goal (cancelling rejects it)
+  command("command/confirm_localize", lambda d: rj.simple_command(MissionCommand.CONFIRM_MERGE))
   command("command/continue_teach", lambda d: rj.simple_command(MissionCommand.CONTINUE_TEACH))
   command("command/update_waypoint", rj.update_waypoint_to_ros, send="waypoint")
   command("command/move_graph", lambda d: d, send="move_graph")

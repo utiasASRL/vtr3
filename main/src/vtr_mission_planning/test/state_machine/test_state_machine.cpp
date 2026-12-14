@@ -53,10 +53,11 @@ class StateMachineTest : public Test {
   // clang-format on
 };
 
-/// Start a localize goal on one waypoint, then end it as the GUI does, by cancelling it.
+/// Start a localize goal on one waypoint, then end it with `end`: the GUI accepts a
+/// localization with Signal::AttemptClosure and rejects or abandons it with EndGoal (cancel).
 static int localizeThenEnd(StateMachine::Tactic::Ptr tactic, StateMachine::RoutePlanner::Ptr route_planner,
                            StateMachine::PathPlanner::Ptr path_planner, StateMachineCallback::Ptr callback,
-                           const bool localized) {
+                           const bool localized, const Event::Ptr& end) {
   const auto test_tactic = std::static_pointer_cast<TestTactic>(tactic);
   test_tactic->localized_ = localized;
   // topological localize needs a starting estimate to search from
@@ -65,18 +66,30 @@ static int localizeThenEnd(StateMachine::Tactic::Ptr tactic, StateMachine::Route
     StateMachine sm(tactic, route_planner, path_planner, callback);
     sm.handle(Event::StartLocalize({tactic::VertexId(0, 0)}), true);
     sm.wait();
-    sm.handle(std::make_shared<Event>(Action::EndGoal), true);
+    sm.handle(end, true);
     sm.wait();
   }
   return test_tactic->trunk_connections_;
 }
+static Event::Ptr accept() { return std::make_shared<Event>(Signal::AttemptClosure); }
+static Event::Ptr cancel() { return std::make_shared<Event>(Action::EndGoal); }
 
-TEST_F(StateMachineTest, localize_ended_after_localizing_connects_to_trunk) {
-  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, true), 1);
+TEST_F(StateMachineTest, localize_accepted_connects_to_trunk) {
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, true, accept()), 1);
+}
+
+TEST_F(StateMachineTest, localize_rejected_adds_no_edge) {
+  // localized, but in the wrong place: cancelling must not connect it
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, true, cancel()), 0);
 }
 
 TEST_F(StateMachineTest, localize_cancelled_before_localizing_adds_no_edge) {
-  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, false), 0);
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, false, cancel()), 0);
+}
+
+TEST_F(StateMachineTest, localize_accept_before_localizing_is_ignored) {
+  // no edge, no exception, and the goal keeps running until it is cancelled
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, false, accept()), 0);
 }
 
 TEST_F(StateMachineTest, constructor_destructor) {

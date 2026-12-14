@@ -8,7 +8,7 @@ import React, { useState } from "react";
 
 import {
   S, touch, send, toast, cancelGoal, clearRobot, addRobot, removeRobot, displayName, robotColor, adgId, robotByAdg,
-  currentGoal, queuedGoals, awaitingBegin, localizeSucceeded, controllerChoices, vName, vFull, resolveVertex, vertexWindow, windowGuess, sharedGraph,
+  currentGoal, queuedGoals, awaitingBegin, localizeSucceeded, acceptLocalize, controllerChoices, vName, vFull, resolveVertex, vertexWindow, windowGuess, sharedGraph,
   graphName, onPrimaryGraph, primaryRobot,
 } from "./store";
 import { depKey, distance, eventStyle, goalKey } from "./util";
@@ -94,7 +94,7 @@ function pill(r) {
   if (s.server_state === "EMPTY") return s.goals.length ? [`Ready · ${s.goals.length} new`, "idle"] : ["Idle", "idle"];
   const cur = currentGoal(r);
   if (!cur) return ["Running", "ok"];
-  if (cur.type === "localize") return localizeSucceeded(r) ? ["Localized", "ok"] : ["Localizing", "ok"];
+  if (cur.type === "localize") return localizeSucceeded(r) ? ["Check position", "wait"] : ["Localizing", "ok"];
   if (cur.type === "teach") {
     if (r.merge && r.merge.stage === "active") return r.robot && r.robot.target_localized ? ["Confirm merge", "wait"] : ["Merging", "pause"];
     return ["Teaching", "ok"];
@@ -370,7 +370,10 @@ function GoalRow({ r, g, status, staged }) {
       <span className="end">
         {(g.type === "wait" || g.type === "publish") && <Badge dep={g.dependency} />}
         {(cur || status === "pending") && r.conn === "connected" && (cur && g.type === "localize" && localizeSucceeded(r)
-          ? <button className="x ok" aria-label="Finish localize" title="Localized. Finish this goal" onClick={() => cancelGoal(r, g)}>{CHECK}</button>
+          ? <>
+              <button className="x ok" aria-label="Accept the position" title="The robot is where the map shows it: accept, connecting it to the graph" onClick={() => acceptLocalize(r)}>{CHECK}</button>
+              <button className="x" aria-label="Reject the position" title="Wrong place: reject without connecting it to the graph" onClick={() => cancelGoal(r, g)}>×</button>
+            </>
           : <button className="x" aria-label={`${cur ? "Cancel" : "Remove"} ${kind}`} title={cur ? "Cancel the current goal" : "Remove from queue"}
             onClick={() => cancelGoal(r, g)}>×</button>)}
       </span>
@@ -554,7 +557,7 @@ function RobotTitle({ r, removable }) {
   return (
     <div className="lane-title">
       <b title={r.host}>{displayName(r)}</b><ConnIcon r={r} />
-      <span className="adg mono" title={`ADG robot id${a.auto ? ", assigned automatically; set adg_id in the fleet config" : ""}`}>#{a.id}{a.auto ? "*" : ""}</span>
+      {!removable && <span className="adg mono" title={`ADG robot id${a.auto ? ", assigned automatically; set adg_id in the fleet config" : ""}`}>#{a.id}{a.auto ? "*" : ""}</span>}
       {removable && r.host !== S.primary && <button className="rm" aria-label={`Disconnect ${displayName(r)}`}
         title="Stop monitoring this robot. The robot keeps running its plan." onClick={() => removeRobot(r.host)}>×</button>}
     </div>
@@ -630,46 +633,76 @@ function Card({ r }) {
   const cur = currentGoal(r);
   const next = cur || queuedGoals(r)[0];
   const queued = queuedGoals(r).length - (cur ? 1 : 0);
-  let now = null;
-  if (next) {
+  // the pill already says what a running localize is doing
+  let goal = null;
+  if (next && !(cur && cur.type === "localize")) {
     const [kind, detail, full] = rowText(next);
-    now = <><span className="lbl">{cur ? "now" : "next"}</span><span className="txt" title={full}><b>{kind}</b>{detail ? <> <span className="mono">{detail}</span></> : null}</span>
-      {(next.type === "wait" || next.type === "publish") && <Badge dep={next.dependency} />}</>;
+    goal = <span className="txt" title={full}>{cur ? "" : "Next: "}<b>{kind}</b>{detail ? <> <span className="mono">{detail}</span></> : null}
+      {(next.type === "wait" || next.type === "publish") && <> <Badge dep={next.dependency} /></>}</span>;
   }
   return (
     <div className="sum" style={{ "--rc": robotColor(r) }}
       onMouseEnter={() => { S.ui.hoverRobot = r.host; touch(); }} onMouseLeave={() => { S.ui.hoverRobot = null; touch(); }}>
       <RobotTitle r={r} removable />
-      <div className="lane-stats"><span className={`pill ${cls}`}>{label}</span><span className="count">{queued} queued</span></div>
-      <div className="now"><span className="lbl">{where(r)}</span>{now}</div>
+      <div className="now"><span className={`pill ${cls}`}>{label}</span>{goal}{queued > 0 && <span className="count">+{queued} queued</span>}</div>
       <CrashNote r={r} />
       <MergeControls r={r} />
-      <SelectPosition r={r} />
+      <Position r={r} />
     </div>
   );
 }
 
 /**
- * Tell the robot where it is, usually once at start-up: pick the vertex it is at on the map,
- * which queues a localize goal searching around it. A robot with nothing queued starts it at once.
+ * Telling the robot where it is, usually once at start-up, without opening the planner:
+ * pick the vertex it is at on the map, which queues a localize goal searching around it
+ * (started at once if nothing else is queued); once it has localized, check the robot on
+ * the map and accept the result, which connects it to the graph, or reject it and pick again.
  */
-function SelectPosition({ r }) {
+function Position({ r }) {
+  const live = r.conn === "connected" && r.online;
   const picking = S.ui.picking && S.ui.picking.host === r.host && S.ui.picking.field === "position";
-  const busy = S.ui.moveGraph || S.ui.naming || S.ui.corridor;
+  const cur = currentGoal(r);
   const graph = sharedGraph();
-  const off = r.conn !== "connected" || !r.online || !graph || !graph.vertices.length || busy;
-  const onPick = async (vid) => {
-    S.ui.picking = null; touch();
-    const win = vertexWindow(vid, clampHalf("5"));
-    if (win.length < 2) { toast("The search window needs at least two vertices."); return; }
-    const idle = r.server && r.server.server_state === "EMPTY" && !r.server.goals.length;
-    if (await send(r, "command/add_goal", { type: "localize", waypoints: win }) && idle) send(r, "command/begin_goals");
+  const busy = S.ui.moveGraph || S.ui.naming || S.ui.corridor;
+  const startPicking = () => {
+    S.ui.picking = { host: r.host, field: "position", onPick: async (vid) => {
+      S.ui.picking = null; touch();
+      const win = vertexWindow(vid, clampHalf("5"));
+      if (win.length < 2) { toast("The search window needs at least two vertices."); return; }
+      const idle = r.server && r.server.server_state === "EMPTY" && !r.server.goals.length;
+      if (await send(r, "command/add_goal", { type: "localize", waypoints: win }) && idle) send(r, "command/begin_goals");
+    } };
+    touch();
   };
+  const stop = (e) => e.stopPropagation();
+  if (!live) return null;
+
+  if (picking) return (
+    <div className="pos" onClick={stop}><span className="pos-q">Click the vertex where the robot is.</span>
+      <button type="button" className="btn small" onClick={() => { S.ui.picking = null; touch(); }}>Cancel</button></div>
+  );
+  if (cur && cur.type === "localize") {
+    if (localizeSucceeded(r)) return (
+      <div className="pos" onClick={stop}><span className="pos-q">Is the robot where the map shows it?</span>
+        <span className="pos-btns">
+          <button type="button" className="btn small primary" title="Accept: connect the robot to the pose graph here" onClick={() => acceptLocalize(r)}>Accept</button>
+          <button type="button" className="btn small" title="Reject without connecting it, and pick its position again"
+            onClick={async () => { if (await cancelGoal(r, cur)) startPicking(); }}>Reject</button>
+        </span></div>
+    );
+    return (
+      <div className="pos" onClick={stop}><span className="pos-q">Searching for the robot…</span>
+        <button type="button" className="btn small" onClick={() => cancelGoal(r, cur)}>Cancel</button></div>
+    );
+  }
+  // offered while the robot is lost, or idle (to correct its position); not in the middle of a goal
+  const localized = r.robot && r.robot.valid && r.robot.localized;
+  if (localized && cur) return null;
+  const off = !graph || !graph.vertices.length || busy;
   return (
-    <button type="button" className={`btn small block${picking ? " on" : ""}`} disabled={!picking && off}
-      title="Click the vertex the robot is at on the map; it then searches around it to localize"
-      onClick={(e) => { e.stopPropagation(); S.ui.picking = picking ? null : { host: r.host, field: "position", onPick }; touch(); }}>
-      {picking ? "Cancel" : "Select Robot Position"}</button>
+    <button type="button" className={`btn small${localized ? "" : " primary"}`} disabled={off} onClick={(e) => { stop(e); startPicking(); }}
+      title="Click the vertex the robot is at on the map; it then searches around it to localize">
+      {localized ? "Select Robot Position" : "Not localized · Select Robot Position"}</button>
   );
 }
 

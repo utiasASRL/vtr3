@@ -59,7 +59,6 @@ function newRobot(host) {
     graph: null, robot: null, server: null, route: null, mapInfo: null,
     history: [],          // finished goals; server_state only lists queued ones
     cancelled: new Set(), // goals this console cancelled, so they read as cancelled, not done
-    succeeded: new Set(), // localize goals ended after the robot localized: they read as done
     clearing: false,
     adoptSession: false,  // set on reconnecting: the next server state's session is taken as is
     merge: null,          // {stage: "setup", guess, half} | {stage: "active", window}
@@ -96,13 +95,11 @@ export const robotByAdg = (id) => S.hosts.map((h) => S.robots[h]).find((r) => ad
 
 /**
  * The navigator restarted or unloaded its graph, so its queue is gone: the goal that was
- * running is recorded as cancelled (or done, for a localize that had succeeded), and goals
- * that hadn't started are dropped.
+ * running is recorded as cancelled, and goals that hadn't started are dropped.
  */
 function endSession(r, prev) {
   const cur = prev.server_state !== "EMPTY" && prev.goals.find((g) => goalKey(g) === goalKey({ id: prev.current_goal_id }));
-  if (cur) r.history.push({ ...cur, status: r.succeeded.has(goalKey(cur)) ? "done" : "cancelled" });
-  r.succeeded.clear();
+  if (cur) r.history.push({ ...cur, status: "cancelled" });
   r.cancelled.clear();
 }
 
@@ -120,8 +117,7 @@ function onServer(r, s) {
       const k = goalKey(g);
       if (now.has(k)) continue;
       const wasCurrent = k === prevCurrent && prev.server_state !== "EMPTY";
-      const ok = r.succeeded.delete(k);
-      const cancelled = !ok && (r.clearing || r.cancelled.has(k));
+      const cancelled = r.clearing || r.cancelled.has(k);
       if (cancelled && !wasCurrent) continue;            // a queued goal that was removed
       r.history.push({ ...g, status: cancelled ? "cancelled" : "done" });
     }
@@ -223,24 +219,20 @@ export function send(r, name, data = {}) {
   });
 }
 /**
- * A localize goal runs until it is ended. Ending it once the robot has localized is how it
- * succeeds, so it is recorded as done rather than cancelled.
+ * A localize goal runs until it is ended. Once the robot has localized, the operator checks
+ * the result on the map: accepting it connects the robot to the graph and ends the goal
+ * (recorded as done); cancelling rejects it, and the robot is not connected.
  */
 export function localizeSucceeded(r) {
   const cur = currentGoal(r);
   return !!(cur && cur.type === "localize" && r.robot && r.robot.valid && r.robot.localized);
 }
-function noteLocalized(r) {
-  if (localizeSucceeded(r)) r.succeeded.add(goalKey(currentGoal(r)));
-}
+export const acceptLocalize = (r) => send(r, "command/confirm_localize");
 export function cancelGoal(r, g) {
-  const cur = currentGoal(r);
-  if (cur && goalKey(cur) === goalKey(g)) noteLocalized(r);
-  if (!r.succeeded.has(goalKey(g))) r.cancelled.add(goalKey(g));
+  r.cancelled.add(goalKey(g));
   return send(r, "command/cancel_goal", { id: g.id });
 }
 export function clearRobot(r) {
-  noteLocalized(r);
   r.clearing = true;
   return send(r, "command/cancel_goal", { id: ZERO_ID });
 }
