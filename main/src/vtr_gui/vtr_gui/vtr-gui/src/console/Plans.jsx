@@ -740,8 +740,17 @@ export default function Plans() {
   const robots = S.hosts.map((h) => S.robots[h]);
   const live = robots.filter((r) => r.conn === "connected" && r.online && onPrimaryGraph(r));
   const collapsed = S.ui.collapsed;
-  const running = live.filter((r) => r.server && r.server.server_state !== "EMPTY");
-  const allPaused = running.length && running.every((r) => r.server.server_state === "PAUSED" || r.server.server_state === "PENDING_PAUSE");
+  const stateOf = (r) => r.server && r.server.server_state;
+  const paused = live.filter((r) => stateOf(r) === "PAUSED" || stateOf(r) === "PENDING_PAUSE");
+  const running = live.filter((r) => stateOf(r) === "PROCESSING");
+  // one button for the whole fleet: pause while anything runs, resume once everything has
+  // stopped, and begin when nothing has started
+  const fleet = running.length
+    ? { label: "Pause all", go: () => running.forEach((r) => send(r, "command/pause", { pause: true })) }
+    : paused.length
+      ? { label: "Resume all", go: () => paused.forEach((r) => send(r, "command/pause", { pause: false })) }
+      : { label: "Begin all", primary: true, disabled: !live.some((r) => awaitingBegin(r)),
+          go: () => live.forEach((r) => awaitingBegin(r) && send(r, "command/begin_goals")) };
   return (
     <section className="panel plans" aria-label="Mission plans">
       {collapsed && <button className="open-plans" aria-expanded="false" onClick={() => { S.ui.collapsed = false; touch(); }}>
@@ -751,10 +760,7 @@ export default function Plans() {
       <div className="panel-head">
         {!collapsed && <button className="btn small toggle" aria-expanded="true" onClick={() => { S.ui.collapsed = true; touch(); }}>‹ Return to Overview</button>}
         <span className="right">
-          <button className="btn small primary" disabled={!live.some((r) => awaitingBegin(r))}
-            onClick={() => live.forEach((r) => awaitingBegin(r) && send(r, "command/begin_goals"))}>Begin all</button>
-          <button className="btn small" disabled={!running.length}
-            onClick={() => running.forEach((r) => send(r, "command/pause", { pause: !allPaused }))}>{allPaused ? "Resume all" : "Pause all"}</button>
+          <button className={`btn small${fleet.primary ? " primary" : ""}`} disabled={fleet.disabled} onClick={fleet.go}>{fleet.label}</button>
           <ClearButton id="*" label="Cancel all" disabled={!live.some((r) => r.server && r.server.goals.length)}
             onClear={() => live.forEach((r) => r.server && r.server.goals.length && clearRobot(r))} />
           {!collapsed && <button className="btn small" disabled={!robots.some((r) => r.history.length)}
