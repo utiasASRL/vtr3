@@ -276,7 +276,22 @@ function updateGraph(graph, u) {
     if (graph.byId.has(v.id)) Object.assign(graph.byId.get(v.id), v);
     else { graph.vertices.push(v); graph.byId.set(v.id, v); }
   }
+  extendActiveRoute(graph, u);
   graph.names = namesOf(graph.vertices);
+}
+/**
+ * An incremental update is a new temporal edge from -> to, being taught now. The navigator
+ * appends it to its active routes but only sends them with the next full graph state, so
+ * extend them here the same way (GraphMapServer::updateIncrementally), or the path being
+ * taught isn't drawn until the teach ends.
+ */
+export function extendActiveRoute(graph, u) {
+  const from = u.vertex_from, to = u.vertex_to;
+  const routes = graph.active_routes || (graph.active_routes = []);
+  if (!routes.length) routes.push({ type: from.type, ids: [from.id] });
+  const last = routes[routes.length - 1];
+  if (last.ids[last.ids.length - 1] !== to.id) last.ids.push(to.id);
+  if (last.type !== to.type) routes.push({ type: to.type, ids: [to.id] });
 }
 
 // ------------------------------------------------------------------ which pose graph

@@ -69,6 +69,20 @@ def graph_update_from_ros(u):
     return {"vertex_from": vertex_from_ros(u.vertex_from), "vertex_to": vertex_from_ros(u.vertex_to)}
 
 
+def extend_active_route(graph, update):
+    """Append a graph update's new temporal edge to the graph's active routes, as the navigator
+    does (GraphMapServer::updateIncrementally); it only publishes them with the next full state."""
+    frm, to = update["vertex_from"], update["vertex_to"]
+    routes = graph.setdefault("active_routes", [])
+    if not routes:
+        routes.append({"ids": [frm["id"]], "type": frm["type"]})
+    last = routes[-1]
+    if last["ids"][-1] != to["id"]:
+        last["ids"].append(to["id"])
+    if last["type"] != to["type"]:
+        routes.append({"ids": [to["id"]], "type": to["type"]})
+
+
 def robot_state_from_ros(s):
     return {
         "valid": s.valid, "lng": s.lng, "lat": s.lat, "theta": s.theta, "localized": s.localized,

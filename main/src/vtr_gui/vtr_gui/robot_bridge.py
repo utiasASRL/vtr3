@@ -347,6 +347,7 @@ class BridgeNode(Node):
             by_id[v["id"]].update(v)
           else:
             graph["vertices"].append(v)
+        rj.extend_active_route(graph, data)
     self._emit("graph/update", data)
 
   def _on_robot_state(self, msg):
