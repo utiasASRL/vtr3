@@ -692,7 +692,7 @@ function Position({ r }) {
     );
     return (
       <div className="pos" onClick={stop}><span className="pos-q">Localization unsuccessful.</span>
-        <button type="button" className="btn small" onClick={() => cancelGoal(r, cur)}>Cancel</button></div>
+        <button type="button" className="btn small" onClick={() => cancelGoal(r, cur)}>Try Again</button></div>
     );
   }
   // offered while the robot is lost, or idle (to correct its position); not in the middle of a goal

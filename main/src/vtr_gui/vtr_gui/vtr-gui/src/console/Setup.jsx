@@ -102,13 +102,19 @@ export default function SetupDialog() {
     for (const r of robots) { const m = matchOn(r.host, g.path); if (m) row.on[r.host] = m; }
     rows.set(g.path, row);
   }
-  const sorted = [...rows.values()].sort((a, b) => b.mtime - a.mtime);
+  const targets = (ui.robots || managed.map((r) => r.host)).map((h) => S.robots[h]).filter(Boolean);
+  // only graphs every ticked robot has, so a load reaches all of them; a robot whose list
+  // hasn't arrived (or failed) doesn't hide anything
+  const listed = targets.filter((r) => managed.includes(r) && lists[r.host] && lists[r.host].graphs);
+  const all = [...rows.values()].sort((a, b) => b.mtime - a.mtime);
+  const sorted = all.filter((row) => listed.every((r) => row.on[r.host]));
+  const hidden = all.length - sorted.length;
+  const shown = new Set(sorted.map((row) => row.path));
   // until one is picked, the graph the primary runs on is selected
   const pLoaded = primary && loadedGraph(primary);
-  const selected = ui.selected || (pLoaded && rows.has(pLoaded) ? pLoaded : null);
+  const selected = ui.selected && shown.has(ui.selected) ? ui.selected : pLoaded && shown.has(pLoaded) ? pLoaded : null;
   const sel = selected && rows.get(selected);
   const eligible = (r) => sel && sel.on[r.host] !== undefined && managed.includes(r);
-  const targets = (ui.robots || managed.map((r) => r.host)).map((h) => S.robots[h]).filter(Boolean);
   const loadTargets = targets.filter(eligible);
   const close = () => { S.ui.setup = null; touch(); };
   const set = (patch) => { Object.assign(ui, patch); touch(); };
@@ -195,10 +201,12 @@ export default function SetupDialog() {
                         {m.path !== row.path && <span className="meta mono" title="Same graph name, different folder"> · {graphLabel(m.path)}</span>}</>}</td>;
                   })}
                 </tr>
-              )) : <tr><td colSpan={robots.length + 1} className="meta">{!primary ? "No primary robot." : !pList ? `Asking ${displayName(primary)}…` : pList.error ? `${displayName(primary)}: ${pList.error}` : `No pose graphs found on ${displayName(primary)}.`}</td></tr>}
+              )) : <tr><td colSpan={robots.length + 1} className="meta">{!primary ? "No primary robot." : !pList ? `Asking ${displayName(primary)}…` : pList.error ? `${displayName(primary)}: ${pList.error}`
+                : hidden ? "No pose graph is on every ticked robot." : `No pose graphs found on ${displayName(primary)}.`}</td></tr>}
             </tbody>
           </table>
         </div>
+        {hidden > 0 && <div className="meta setup-hidden">{hidden} graph{hidden === 1 ? " isn't" : "s aren't"} shown: not on every ticked robot. Untick a robot to see more.</div>}
 
         <div className="modal-foot">
           <button className="btn primary" disabled={!loadTargets.length || Object.values(ui.busy).some(Boolean)}
