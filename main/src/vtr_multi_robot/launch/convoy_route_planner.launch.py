@@ -27,15 +27,4 @@ def generate_launch_description():
                  'log_enabled': ["convoy_route"]}
             ]
         ),
-        Node(
-            package='vtr_multi_robot',
-            executable='convoy_manager.py',
-            name='convoy_manager',
-            output='screen',
-            parameters=[
-                PathJoinSubstitution([config_dir, LaunchConfiguration('base_params')]),
-                PathJoinSubstitution([config_dir, LaunchConfiguration('convoy_params')]),
-                {'robots': LaunchConfiguration('robots')}
-            ]
-        ),
     ])
