@@ -56,7 +56,6 @@ class BaseMPCPathTracker : public BasePathPlanner {
     double max_ang_acc = 10.0;
     double robot_linear_velocity_scale = 1.0;
     double robot_angular_velocity_scale = 1.0;
-    double alpha = 0.6; // First order lag
     bool repeat_flipped = false;
 
 
@@ -92,6 +91,11 @@ class BaseMPCPathTracker : public BasePathPlanner {
                             const double state_p,
                             RobotState& robot_state, 
                             const tactic::Timestamp& curr_time);
+
+  /** \brief Sets cost_weights and eop_index from where the reference poses stop advancing */
+  void applyEndOfPathWeights(CasadiMPC::Config& mpcConfig,
+                             const std::vector<lgmath::se3::Transformation>& world_reference_poses,
+                             const lgmath::se3::Transformation& T_w_p) const;
 
   VisualizationUtils::Ptr vis_;  
 

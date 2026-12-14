@@ -18,6 +18,8 @@
  */
 #pragma once
 
+#include <limits>
+
 #include <casadi/casadi.hpp>
 #include <vtr_logging/logging.hpp>
 #include <vtr_common/utils/macros.hpp>
@@ -103,17 +105,24 @@ private:
 };
 
 
+/** \brief Problem terms shared by every follower MPC: track the leader's predicted
+ * poses, aiming for `distance` (a cost) while keeping the separation within
+ * [distance_min, distance_max] (hard constraints). */
+struct FollowerTerms {
+  std::vector<DM> leader_reference_poses;
+  double distance = 0.5;      // target distance to the leader (cost term)
+  double distance_min = 0.0;  // hard lower bound on distance to the leader
+  double distance_max = std::numeric_limits<double>::infinity();  // hard upper bound
+  double Q_dist = 1.0;
+};
+
+
 class CasadiUnicycleMPCFollower : public CasadiMPC {
 public:
   PTR_TYPEDEFS(CasadiUnicycleMPCFollower);
 
-  struct Config : public CasadiUnicycleMPC::Config {
+  struct Config : public CasadiUnicycleMPC::Config, public FollowerTerms {
     PTR_TYPEDEFS(Config);
-    std::vector<DM> leader_reference_poses;
-    double distance = 0.5;      // target distance to the leader (cost term)
-    double distance_min = 0.0;  // hard lower bound on distance to the leader
-    double distance_max = 1.5;  // hard upper bound on distance to the leader
-    double Q_dist = 1.0;
 
     Config(const int nStates=3, const int nControl=2, const int N=15, const double DT=0.25)
         : CasadiUnicycleMPC::Config(nStates, nControl, N, DT) {
@@ -183,14 +192,8 @@ public:
   PTR_TYPEDEFS(CasadiBicycleMPCFollower);
   
 
-  struct Config : public CasadiBicycleMPC::Config {
+  struct Config : public CasadiBicycleMPC::Config, public FollowerTerms {
     PTR_TYPEDEFS(Config);
-    
-    std::vector<DM> leader_reference_poses;
-    double distance = 0.5;      // target distance to the leader (cost term)
-    double distance_min = 0.0;  // hard lower bound on distance to the leader
-    double distance_max = 1.5;  // hard upper bound on distance to the leader
-    double Q_dist = 1.0;
 
     Config(const int nStates=3, const int nControl=2, const int N=15, const double DT=0.25)
         : CasadiBicycleMPC::Config(nStates, nControl, N, DT) {
