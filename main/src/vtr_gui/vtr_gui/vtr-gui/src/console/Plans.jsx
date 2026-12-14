@@ -722,6 +722,9 @@ function AddRobot() {
   );
 }
 
+/** Hashes in order: a hash too big for a JS number arrives as a string of digits. */
+const cmpHash = (a, b) => { const x = BigInt(a), y = BigInt(b); return x < y ? -1 : x > y ? 1 : 0; };
+
 /** Every event in any plan or already published, as [key, dependency], by robot then hash. */
 function knownEvents() {
   const keys = new Map();
@@ -730,7 +733,7 @@ function knownEvents() {
     for (const g of [...r.history, ...queuedGoals(r)]) if (g.type === "wait" || g.type === "publish") keys.set(depKey(g.dependency), g.dependency);
   }
   for (const [k, e] of S.events) keys.set(k, e);
-  const sorted = [...keys.entries()].sort(([, a], [, b]) => a.robot_id - b.robot_id || a.hash - b.hash);
+  const sorted = [...keys.entries()].sort(([, a], [, b]) => a.robot_id - b.robot_id || cmpHash(a.hash, b.hash));
   sorted.forEach(([k]) => eventStyle(S.evStyles, k));
   return sorted;
 }

@@ -75,14 +75,15 @@ class ConvoyPlanningNode : public rclcpp::Node {
 
     const auto data_dir = declare_parameter<std::string>("data_dir");
     graph_ = tactic::Graph::MakeShared(
-        data_dir + "/graph", true, std::make_shared<tactic::Graph::Callback>(),
+        data_dir + "/graph", false, std::make_shared<tactic::Graph::Callback>(),
         true);
     route_planner_ = std::make_shared<BFSPlanner>(graph_);
     active_path_ = std::make_shared<GraphPath>(graph_);
 
     // a navigator remembers every event it has received, so each run of the node starts
-    // its hashes somewhere new
-    next_hash_ = static_cast<uint64_t>(now().nanoseconds());
+    // its hashes somewhere new: 1000 per second since the epoch. That stays below 2^53, so
+    // the GUI (JavaScript numbers) can tell consecutive hashes apart.
+    next_hash_ = static_cast<uint64_t>(now().seconds()) * 1000;
 
     for (size_t i = 0; i < robot_names.size(); ++i) {
       const auto& robot = robot_names[i];

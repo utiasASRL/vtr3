@@ -97,8 +97,14 @@ def map_info_from_ros(m):
     return {"set": m.set, "root_vid": int(m.root_vid), "lat": m.lat, "lng": m.lng, "theta": m.theta, "scale": m.scale}
 
 
+JS_SAFE_INT = 2**53 - 1
+
+
 def dependency_from_ros(d):
-    return {"robot_id": int(d.robot_id), "hash": int(d.event_hash)}
+    """An event as JSON. A hash beyond JavaScript's exact integers goes as a string, or the
+    browser would round neighbouring hashes to one value; add_goal_to_ros takes either."""
+    h = int(d.event_hash)
+    return {"robot_id": int(d.robot_id), "hash": h if h <= JS_SAFE_INT else str(h)}
 
 
 def goal_handle_from_ros(gh):
