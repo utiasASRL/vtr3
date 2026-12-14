@@ -172,7 +172,7 @@ class ConvoyPlanningNode : public rclcpp::Node {
   };
 
   void onCommand(const MissionCommand::SharedPtr msg) {
-    CLOG(ERROR, "convoy_route") << "Received msg";
+    CLOG(INFO, "convoy_route") << "Received msg";
     if (msg->type != MissionCommand::ADD_GOAL ||
         msg->goal_handle.type != Goal::REPEAT) {
       CLOG(INFO, "convoy_route") << "Invalid message type";
