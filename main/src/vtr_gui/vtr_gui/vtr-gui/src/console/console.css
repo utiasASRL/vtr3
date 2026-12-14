@@ -188,7 +188,8 @@ select, .field input, .field select { font-size: 14.5px; padding: 5px 7px; borde
 .ev-opt:hover { background: var(--panel-2); }
 .ev-opt.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
 
-.mergebar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 14px; }
+/* an active map tool's controls take the place of the tool buttons, on the right */
+.mergebar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; align-items: center; font-size: 14px; margin-left: auto; }
 .mergebar .stepper { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); }
 .mergebar .stepper .btn { padding: 1px 7px; }
 .mergebar .note { color: var(--muted); }

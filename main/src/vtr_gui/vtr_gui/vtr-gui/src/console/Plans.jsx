@@ -691,7 +691,7 @@ function Position({ r }) {
         </span></div>
     );
     return (
-      <div className="pos" onClick={stop}><span className="pos-q">Searching for the robot…</span>
+      <div className="pos" onClick={stop}><span className="pos-q">Localization unsuccessful.</span>
         <button type="button" className="btn small" onClick={() => cancelGoal(r, cur)}>Cancel</button></div>
     );
   }

@@ -111,7 +111,7 @@ export default function Console() {
             <NameBar />
             <MoveGraphBar />
             <CorridorBar />
-            <span className="right">{right}</span>
+            {right && <span className="right">{right}</span>}
           </div>
           <div className="map-wrap">
             <PoseGraph store={store} />
