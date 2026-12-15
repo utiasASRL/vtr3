@@ -48,6 +48,6 @@ if [ -d $VTRSRC ]; then
         exec gosu "$USER_NAME" "$@"
     fi
 else
-    echo "$VTRSRC is not mounted. You're container is not setup correctly. Please check vtr3 wiki."
+    echo "$VTRSRC is not mounted. Your container is not setup correctly. Please check vtr3 wiki."
     exit 1
 fi

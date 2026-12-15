@@ -33,3 +33,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: utiasasrl/vtr3:cpu-latest
           file: Dockerfile.CPU
+          # Reuse unchanged layers from the last published build so they keep
+          # the same digest and users only pull the layers that changed.
+          # PR builds read the cache; only pushes to main update it.
+          cache-from: type=registry,ref=utiasasrl/vtr3:cpu-buildcache
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=registry,ref=utiasasrl/vtr3:cpu-buildcache,mode=max' || '' }}
