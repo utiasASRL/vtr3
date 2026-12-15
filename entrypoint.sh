@@ -40,4 +40,9 @@ export VTRUI=${VTRSRC}/main/src/vtr_gui/vtr_gui/vtr-gui
 source /opt/ros/humble/setup.bash
 
 # 4. Step down from root and execute the CMD passed to the container
-exec gosu "$USER_NAME" "$@"
+cd $VTRSRC || exit 1
+if [ $# -eq 0 ]; then
+    exec gosu "$USER_NAME" bash
+else
+    exec gosu "$USER_NAME" "$@"
+fi

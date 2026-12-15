@@ -6,11 +6,13 @@ on:
       - main
     paths:
       - 'Dockerfile' # Only push if the Dockerfile changes
+      - entrypoint.sh
   pull_request:
     branches:
       - main
     paths:
       - 'Dockerfile' # Only push if the Dockerfile changes
+      - entrypoint.sh
 
 jobs:
   docker:
