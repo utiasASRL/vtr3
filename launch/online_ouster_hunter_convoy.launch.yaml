@@ -13,7 +13,6 @@ windows:
     layout: main-horizontal
     shell_command_before:
       - source ${VTRSRC}/main/install/setup.bash
-      - ros2 run vtr_gui setup_client  --ros-args -r __ns:=/$ROBOT_NAME/vtr -p ip_address:=192.168.2.42
     panes:
       - >
         ros2 launch vtr_navigation vtr_hunters.launch.py
@@ -23,4 +22,12 @@ windows:
         planner:="dynamic_path_planner"
         command_topic:=/$ROBOT_NAME/cmd_vel
         model_dir:=${VTRROOT}/models
-        override_params:=hunter_convoy_params.yaml
+        override_params:=hunter_multi_agent_params.yaml
+
+  - window_name: vtr_gui
+    layout: main-horizontal
+    shell_command_before:
+      - source ${VTRSRC}/main/install/setup.bash
+    panes:
+      # this robot's half of the console; open http://<any robot>:5200/?robots=<host>,<host>
+      - ros2 run vtr_gui robot_bridge --ros-args -r __ns:=/$ROBOT_NAME/vtr -r action_dependency:=/action_dependency

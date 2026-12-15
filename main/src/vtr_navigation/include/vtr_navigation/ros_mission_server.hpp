@@ -18,6 +18,9 @@
  */
 #pragma once
 
+#include <functional>
+#include <optional>
+
 #include <boost/uuid/uuid.hpp>             // uuid class
 #include <boost/uuid/uuid_generators.hpp>  // generators
 #include <boost/uuid/uuid_io.hpp>          // streaming operators etc.
@@ -26,6 +29,7 @@
 
 #include "vtr_mission_planning/mission_server/mission_server.hpp"
 
+#include "vtr_navigation_msgs/msg/action_dependency.hpp"
 #include "vtr_navigation_msgs/msg/mission_command.hpp"
 #include "vtr_navigation_msgs/msg/server_state.hpp"
 #include "vtr_navigation_msgs/srv/server_state.hpp"
@@ -62,8 +66,10 @@ class GoalInterface<vtr_navigation_msgs::msg::GoalHandle> {
         return GoalTarget::Localize;
       case GoalHandle::SELECT_CONTROLLER:
         return GoalTarget::SelectController;
-      case GoalHandle::PAUSE:
-        return GoalTarget::Pause;
+      case GoalHandle::WAIT:
+        return GoalTarget::Wait;
+      case GoalHandle::PUBLISH_DEPENDENCY:
+        return GoalTarget::PublishDependency;
       default:
         return GoalTarget::Unknown;
     }
@@ -81,6 +87,17 @@ class GoalInterface<vtr_navigation_msgs::msg::GoalHandle> {
   static std::string controller_name(const GoalHandle& gh) {
     return gh.controller_name;
   }
+  static ActionDependency dependency(const GoalHandle& gh) {
+    ActionDependency dep;
+    dep.robot_id = gh.dependency.robot_id;
+    dep.event_hash = gh.dependency.event_hash;
+    return dep;
+  }
+  /** \brief A goal's dependency ends it early, as a success; a published one doesn't */
+  static std::optional<ActionDependency> end_event(const GoalHandle& gh) {
+    if (gh.type == GoalHandle::PUBLISH_DEPENDENCY || !gh.has_dependency) return std::nullopt;
+    return dependency(gh);
+  }
 };
 
 }  // namespace mission_planning
@@ -97,17 +114,34 @@ class ROSMissionServer : public mission_planning::MissionServer<
   using ServerState = mission_planning::ServerState;
 
   using MissionCommandMsg = vtr_navigation_msgs::msg::MissionCommand;
+  using ActionDependencyMsg = vtr_navigation_msgs::msg::ActionDependency;
   using ServerStateMsg = vtr_navigation_msgs::msg::ServerState;
   using ServerStateSrv = vtr_navigation_msgs::srv::ServerState;
+
+  /**
+   * \brief Number of action dependency events each robot keeps for replay to
+   * late-joining robots (transient local). Must exceed the number of events a
+   * robot publishes in one mission, otherwise the oldest are not replayed.
+   */
+  static constexpr size_t ACTION_DEPENDENCY_HISTORY_DEPTH = 1000;
 
   ~ROSMissionServer() override { stop(); }
 
   void start(const std::shared_ptr<rclcpp::Node>& node,
              const mission_planning::StateMachineInterface::Ptr& state_machine);
 
+  /**
+   * \brief Called with true whenever the server is paused (Paused, or PendingPause during a
+   * goal) and false otherwise, to stop the robot at once. The mission server on its own only
+   * pauses between goals: a repeat would carry on to its end. Called with the server's lock
+   * held, so it must return quickly and not call back into the server. Set before start().
+   */
+  void setPauseCallback(std::function<void(bool)> callback) { pause_callback_ = std::move(callback); }
+
   /// ROS callbacks
  private:
   void handleCommand(const MissionCommandMsg::SharedPtr);
+  void handleDependency(const ActionDependencyMsg::SharedPtr);
 
   /// Parent class overrides, only call from parent class
  private:
@@ -115,16 +149,20 @@ class ROSMissionServer : public mission_planning::MissionServer<
       const std::shared_ptr<ServerStateSrv::Request>,
       std::shared_ptr<ServerStateSrv::Response> response) const;
   void serverStateChanged() override;
+  void publishDependency(const mission_planning::ActionDependency&) override;
 
  private:
   rclcpp::CallbackGroup::SharedPtr callback_group_;
   rclcpp::Subscription<MissionCommandMsg>::SharedPtr mission_command_sub_;
+  rclcpp::Subscription<ActionDependencyMsg>::SharedPtr action_dependency_sub_;
   rclcpp::Publisher<ServerStateMsg>::SharedPtr server_state_pub_;
+  rclcpp::Publisher<ActionDependencyMsg>::SharedPtr action_dependency_pub_;
   rclcpp::Service<ServerStateSrv>::SharedPtr server_state_srv_;
 
  private:
   /** \brief cached server state message, protected by mission server mutex */
   ServerStateMsg server_state_msg_;
+  std::function<void(bool)> pause_callback_;
 };
 
 }  // namespace navigation

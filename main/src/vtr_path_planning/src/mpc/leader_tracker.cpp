@@ -30,7 +30,8 @@ void LeaderTracker::Config::loadFromROS(const rclcpp::Node::SharedPtr& node,
                                         const std::string& prefix) {
   leader_namespace = node->declare_parameter<std::string>(prefix + ".leader_namespace", leader_namespace);
   following_offset = node->declare_parameter<double>(prefix + ".follow_distance", following_offset);
-  distance_margin = node->declare_parameter<double>(prefix + ".distance_margin", distance_margin);
+  min_distance = node->declare_parameter<double>(prefix + ".min_distance", min_distance);
+  max_distance = node->declare_parameter<double>(prefix + ".max_distance", max_distance);
   waypoint_selection = node->declare_parameter<std::string>(prefix + ".waypoint_selection", waypoint_selection);
 }
 
@@ -100,10 +101,8 @@ bool LeaderTracker::ready(const tactic::Timestamp& curr_time) {
 void LeaderTracker::loadFollowerConfig(FollowerTerms& follower, double q_dist) const {
   follower.Q_dist = q_dist;
   follower.distance = config_.following_offset;
-  // arclength selection already places the references at the target separation
-  follower.distance_margin = config_.waypoint_selection == "arclength"
-                                 ? std::numeric_limits<float>::max()
-                                 : config_.distance_margin;
+  follower.distance_min = config_.min_distance;
+  follower.distance_max = config_.max_distance;
 }
 
 std::vector<LeaderTracker::Transformation> LeaderTracker::loadReferences(
@@ -124,7 +123,8 @@ std::vector<LeaderTracker::Transformation> LeaderTracker::loadReferences(
   CLOG(DEBUG, "mpc.follower") << "Dist to leader: " << internal_dist.data << " at stamp " << curr_time;
   estimated_distance_pub_->publish(internal_dist);
 
-  mpc.VF = abs(leader_vel_(0));
+  // independent: keep the follower's own scheduled speed
+  if (config_.waypoint_selection != "independent") mpc.VF = abs(leader_vel_(0));
 
   // leader's predicted poses over the horizon
   std::vector<Transformation> leader_world_poses;
@@ -186,7 +186,7 @@ PoseResultHomotopy LeaderTracker::selectReferences(const std::vector<Transformat
     return generateFollowerReferencePosesArclength(leader_world_poses, final_leader_seg.state_p, chain, state_p, distance);
   }
 
-  // leader_vel: advance along our own path at the leader's speed
+  // leader_vel / independent: advance along our own path at the leader's / own speed
   std::vector<double> p_rollout;
   for (int j = 1; j < mpc.N + 1; j++) {
     p_rollout.push_back(state_p + j * mpc.VF * mpc.DT);

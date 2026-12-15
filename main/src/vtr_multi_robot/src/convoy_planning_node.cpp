@@ -25,10 +25,10 @@
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "vtr_logging/logging_init.hpp"
+#include "vtr_navigation_msgs/msg/action_dependency.hpp"
 #include "vtr_navigation_msgs/msg/goal_handle.hpp"
 #include "vtr_navigation_msgs/msg/mission_command.hpp"
 #include "vtr_navigation_msgs/msg/robot_state.hpp"
-#include "vtr_navigation_msgs/msg/server_state.hpp"
 #include "vtr_navigation_msgs/srv/robot_state.hpp"
 #include "vtr_route_planning/route_planning.hpp"
 #include "vtr_tactic/types.hpp"
@@ -38,13 +38,21 @@ using namespace vtr::route_planning;
 
 namespace vtr::multi_robot {
 
+/**
+ * Splits a convoy repeat at its direction switches and sends each robot its sections.
+ * The robots synchronize at each switch with ADG events (on the shared action_dependency
+ * topic), so nothing here has to watch them: after section k each robot raises event
+ * (its adg_id, hash_k) and then waits for every other robot's. A follower can't reach
+ * the end of a section (it stays behind the leader), so its repeat ends, as a success,
+ * on the leader's event.
+ */
 class ConvoyPlanningNode : public rclcpp::Node {
  public:
   using MissionCommand = vtr_navigation_msgs::msg::MissionCommand;
   using Goal = vtr_navigation_msgs::msg::GoalHandle;
   using GraphPath = pose_graph::Path<tactic::Graph>;
   using RobotState = vtr_navigation_msgs::msg::RobotState;
-  using ServerState = vtr_navigation_msgs::msg::ServerState;
+  using Event = vtr_navigation_msgs::msg::ActionDependency;
   using RobotStateSrv = vtr_navigation_msgs::srv::RobotState;
   using FutureRobotState = rclcpp::Client<RobotStateSrv>::SharedFuture;
 
@@ -72,8 +80,16 @@ class ConvoyPlanningNode : public rclcpp::Node {
     route_planner_ = std::make_shared<BFSPlanner>(graph_);
     active_path_ = std::make_shared<GraphPath>(graph_);
 
-    // Publisher: status updates for the convoy
-    for (const auto& robot : robot_names) {
+    // a navigator remembers every event it has received, so each run of the node starts
+    // its hashes somewhere new: 1000 per second since the epoch. That stays below 2^53, so
+    // the GUI (JavaScript numbers) can tell consecutive hashes apart.
+    next_hash_ = static_cast<uint64_t>(now().seconds()) * 1000;
+
+    for (size_t i = 0; i < robot_names.size(); ++i) {
+      const auto& robot = robot_names[i];
+      const auto adg_id = declare_parameter<int>(robot + ".adg_id", static_cast<int>(i));
+      if (adg_id < 0 || adg_id > 16)
+        throw std::invalid_argument(robot + ".adg_id must be in [0, 16], got " + std::to_string(adg_id));
       CLOG(DEBUG, "convoy_route")
           << "Robot topic " << ("/" + robot + "/vtr/robot_state_srv");
       robots.push_back({robot,
@@ -82,14 +98,9 @@ class ConvoyPlanningNode : public rclcpp::Node {
                         create_client<RobotStateSrv>(
                             "/" + robot + "/vtr/robot_state_srv",
                             rmw_qos_profile_services_default, client_cb_group_),
-                        create_subscription<ServerState>(
-                            "/" + robot + "/vtr/server_state", 10,
-                            [this, robot](const ServerState::SharedPtr msg) {
-                              this->onServerState(robot, msg);
-                            },
-                            sub_options),
-                          declare_parameter<std::string>(robot + ".leader_mpc"),
-                          declare_parameter<std::string>(robot + ".follower_mpc")});
+                        static_cast<uint8_t>(adg_id),
+                        declare_parameter<std::string>(robot + ".leader_mpc"),
+                        declare_parameter<std::string>(robot + ".follower_mpc")});
     }
 
     // Subscriber: example command topic for convoy control
@@ -103,68 +114,65 @@ class ConvoyPlanningNode : public rclcpp::Node {
   struct RobotInfo {
 
     RobotInfo(const std::string& name0, rclcpp::Publisher<MissionCommand>::SharedPtr mission_pub0,
-      rclcpp::Client<RobotStateSrv>::SharedPtr state_srv0, rclcpp::Subscription<ServerState>::SharedPtr server_sub0,
+      rclcpp::Client<RobotStateSrv>::SharedPtr state_srv0, uint8_t adg_id0,
       std::string leader_mpc, std::string follower_mpc) :
-         name{name0}, mission_pub{mission_pub0}, state_srv{state_srv0}, server_sub{server_sub0},
+         name{name0}, mission_pub{mission_pub0}, state_srv{state_srv0}, adg_id{adg_id0},
          leader_mpc_ {leader_mpc}, follower_mpc_{follower_mpc} {}
-    
+
+    void addGoal(const Goal& goal) {
+      MissionCommand cmd;
+      cmd.type = MissionCommand::ADD_GOAL;
+      cmd.goal_handle = goal;
+      mission_pub->publish(cmd);
+      std::this_thread::sleep_for(10ms);
+    }
 
     void selectController() {
-      MissionCommand select_controller;
-      select_controller.type = MissionCommand::ADD_GOAL;
-      select_controller.goal_handle.type = Goal::SELECT_CONTROLLER;
-      select_controller.goal_handle.controller_name =
-          (isLeader) ? leader_mpc_ : follower_mpc_;
-      mission_pub->publish(select_controller);
+      Goal select_controller;
+      select_controller.type = Goal::SELECT_CONTROLLER;
+      select_controller.controller_name = (isLeader) ? leader_mpc_ : follower_mpc_;
       CLOG(DEBUG, "convoy_route")
-          << "Publishing controller "
-          << select_controller.goal_handle.controller_name << " to " << name;
-      std::this_thread::sleep_for(10ms);
+          << "Publishing controller " << select_controller.controller_name << " to " << name;
+      addGoal(select_controller);
     }
 
-    void sendPause() {
-      MissionCommand pause;
-      pause.type = MissionCommand::ADD_GOAL;
-      pause.goal_handle.type = Goal::PAUSE;
-      mission_pub->publish(pause);
-      std::this_thread::sleep_for(10ms);
+    /** \brief This robot's event `hash`, the one it raises when it finishes a section */
+    Event event(uint64_t hash) const {
+      Event e;
+      e.robot_id = adg_id;
+      e.event_hash = hash;
+      return e;
     }
 
-    void sendUnpause() {
-      MissionCommand unpause;
-      unpause.type = MissionCommand::CANCEL_GOAL;
-      unpause.goal_handle.id = current_id_;
-      mission_pub->publish(unpause);
-      std::this_thread::sleep_for(10ms);
+    void raise(const Event& e) {
+      Goal publish;
+      publish.type = Goal::PUBLISH_DEPENDENCY;
+      publish.dependency = e;
+      addGoal(publish);
+    }
+
+    void waitFor(const Event& e) {
+      Goal wait;
+      wait.type = Goal::WAIT;
+      wait.has_dependency = true;
+      wait.dependency = e;
+      addGoal(wait);
     }
 
     void setLeader() { isLeader = true; }
     void setFollower() { isLeader = false; }
 
-    void onServerUpdate(const ServerState::SharedPtr& msg) {
-      paused = (msg->server_state == ServerState::PROCESSING && msg->goals.size() > 0 && msg->goals[0].type == Goal::PAUSE);
-      if (paused) {
-        current_id_ = msg->current_goal_id;
-      } else {
-        current_id_.fill(0);
-      }
-    }
-
     std::string name;
     rclcpp::Publisher<MissionCommand>::SharedPtr mission_pub;
     rclcpp::Client<RobotStateSrv>::SharedPtr state_srv;
-    rclcpp::Subscription<ServerState>::SharedPtr server_sub;
+    uint8_t adg_id;  ///< the robot_id of the events it raises
     std::string leader_mpc_;
     std::string follower_mpc_;
-    bool isLeader = false;    
-    bool paused = false;
-
-    private:
-      std::array<uint8_t, 16> current_id_;
+    bool isLeader = false;
   };
 
   void onCommand(const MissionCommand::SharedPtr msg) {
-    CLOG(ERROR, "convoy_route") << "Received msg";
+    CLOG(INFO, "convoy_route") << "Received msg";
     if (msg->type != MissionCommand::ADD_GOAL ||
         msg->goal_handle.type != Goal::REPEAT) {
       CLOG(INFO, "convoy_route") << "Invalid message type";
@@ -249,44 +257,41 @@ class ConvoyPlanningNode : public rclcpp::Node {
 
 
 
-    for (const auto& route : routes) {
-      MissionCommand route_section;
-      route_section.type = MissionCommand::ADD_GOAL;
-      route_section.goal_handle.type = Goal::REPEAT;
-      route_section.goal_handle.waypoints.resize(route.size());
-      std::transform(route.begin(), route.end(), route_section.goal_handle.waypoints.begin(),
-                   [](const tactic::VertexId& v) { return uint64_t(v); });
-      const bool is_last = route == routes.back();
-      std::for_each(
-          robots.begin(), robots.end(), [route_section, is_last](RobotInfo& x) {
-            x.selectController();
-            x.isLeader = !x.isLeader;
-            CLOG(DEBUG, "convoy_route") << "Publishing route to " << x.name;
-            x.mission_pub->publish(route_section);
-            std::this_thread::sleep_for(10ms);
-            if (!is_last)
-              x.sendPause();
-          });
-    }
-  }
+    // The leader is the robot at the front, which is one end of the convoy; at each
+    // direction switch the robot at the other end takes over.
+    size_t leader = robots.front().isLeader ? 0 : robots.size() - 1;
+    for (size_t k = 0; k < routes.size(); ++k) {
+      const auto& route = routes[k];
+      const uint64_t hash = next_hash_++;
+      const bool is_last = k + 1 == routes.size();
+      const Event leader_done = robots[leader].event(hash);
 
-  void onServerState(const std::string robot_name,
-                     const ServerState::SharedPtr& msg) {
-    for (auto& robot : robots) {
-      if (robot.name == robot_name) {
-        robot.onServerUpdate(msg);
-        break;
+      Goal section;
+      section.type = Goal::REPEAT;
+      section.waypoints.resize(route.size());
+      std::transform(route.begin(), route.end(), section.waypoints.begin(),
+                     [](const tactic::VertexId& v) { return uint64_t(v); });
+
+      for (size_t i = 0; i < robots.size(); ++i) {
+        auto& robot = robots[i];
+        robot.isLeader = i == leader;
+        robot.selectController();
+        CLOG(DEBUG, "convoy_route") << "Publishing route to " << robot.name
+                                    << (robot.isLeader ? " (leader)" : " (follower)");
+        // a follower stays behind the leader, so it is done once the leader is
+        Goal goal = section;
+        if (!robot.isLeader) {
+          goal.has_dependency = true;
+          goal.dependency = leader_done;
+        }
+        robot.addGoal(goal);
+        robot.raise(robot.event(hash));
+        // then no one starts the next section until everyone has finished this one
+        if (!is_last)
+          for (size_t j = 0; j < robots.size(); ++j)
+            if (j != i) robot.waitFor(robots[j].event(hash));
       }
-    }
-    tryUnpause();
-  }
-
-  void tryUnpause() {
-    if (std::all_of(robots.begin(), robots.end(),
-                    [](RobotInfo& r) { return r.paused; })) {
-      CLOG(DEBUG, "convoy_route") << "All robots paused. Unpausing.";
-      std::for_each(robots.begin(), robots.end(),
-                    [](RobotInfo& r) { r.sendUnpause(); });
+      leader = robots.size() - 1 - leader;
     }
   }
 
@@ -305,6 +310,7 @@ class ConvoyPlanningNode : public rclcpp::Node {
   tactic::Graph::Ptr graph_;
   BFSPlanner::Ptr route_planner_;
   GraphPath::Ptr active_path_;
+  uint64_t next_hash_ = 0;  ///< the hash of the next direction switch's events
 
   rclcpp::CallbackGroup::SharedPtr client_cb_group_;
   rclcpp::CallbackGroup::SharedPtr subs_cb_group_;

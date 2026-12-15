@@ -18,6 +18,8 @@
  */
 #include <gtest/gtest.h>
 
+#include <thread>
+
 #include "vtr_logging/logging_init.hpp"
 #include "vtr_mission_planning/state_machine/base_state.hpp"
 #include "vtr_mission_planning/state_machine/state_machine.hpp"
@@ -52,6 +54,45 @@ class StateMachineTest : public Test {
   StateMachineCallback::Ptr callback = std::make_shared<TestCallback>();
   // clang-format on
 };
+
+/// Start a localize goal on one waypoint, then end it with `end`: the GUI accepts a
+/// localization with Signal::AttemptClosure and rejects or abandons it with EndGoal (cancel).
+static int localizeThenEnd(StateMachine::Tactic::Ptr tactic, StateMachine::RoutePlanner::Ptr route_planner,
+                           StateMachine::PathPlanner::Ptr path_planner, StateMachineCallback::Ptr callback,
+                           const bool localized, const Event::Ptr& end) {
+  const auto test_tactic = std::static_pointer_cast<TestTactic>(tactic);
+  test_tactic->localized_ = localized;
+  // topological localize needs a starting estimate to search from
+  test_tactic->loc_ = tactic::Localization(tactic::VertexId(0, 0));
+  {
+    StateMachine sm(tactic, route_planner, path_planner, callback);
+    sm.handle(Event::StartLocalize({tactic::VertexId(0, 0)}), true);
+    sm.wait();
+    sm.handle(end, true);
+    sm.wait();
+  }
+  return test_tactic->trunk_connections_;
+}
+static Event::Ptr accept() { return std::make_shared<Event>(Signal::AttemptClosure); }
+static Event::Ptr cancel() { return std::make_shared<Event>(Action::EndGoal); }
+
+TEST_F(StateMachineTest, localize_accepted_connects_to_trunk) {
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, true, accept()), 1);
+}
+
+TEST_F(StateMachineTest, localize_rejected_adds_no_edge) {
+  // localized, but in the wrong place: cancelling must not connect it
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, true, cancel()), 0);
+}
+
+TEST_F(StateMachineTest, localize_cancelled_before_localizing_adds_no_edge) {
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, false, cancel()), 0);
+}
+
+TEST_F(StateMachineTest, localize_accept_before_localizing_is_ignored) {
+  // no edge, no exception, and the goal keeps running until it is cancelled
+  EXPECT_EQ(localizeThenEnd(tactic, route_planner, path_planner, callback, false, accept()), 0);
+}
 
 TEST_F(StateMachineTest, constructor_destructor) {
   StateMachine sm(tactic, route_planner, path_planner, callback);
@@ -146,6 +187,101 @@ TEST_F(StateMachineTest, teach_merge_to_idle) {
 
   // attempt closure
   sm.handle(std::make_shared<Event>(Signal::AttemptClosure), true);
+}
+
+/// The state machine reports success to its callback after wait() returns: poll for it.
+static int successesAfter(const std::shared_ptr<TestCallback>& cb, int expected) {
+  for (int i = 0; i < 100 && cb->successes < expected; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  return cb->successes;
+}
+
+/// Start `start`'s goal with `end` as its end event, as the mission server does.
+static Event::Ptr withEndEvent(Event::Ptr start, const ActionDependency& end) {
+  start->goal->setEndEvent(end);
+  return start;
+}
+
+TEST_F(StateMachineTest, wait_ends_on_its_end_event) {
+  StateMachine sm(tactic, route_planner, path_planner, callback);
+  const auto test_callback = std::static_pointer_cast<TestCallback>(callback);
+  ActionDependency dependency;
+  dependency.robot_id = 3;
+  dependency.event_hash = 0xDEADBEEFCAFEull;
+
+  sm.handle(withEndEvent(Event::StartWait(), dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Wait::Wait");
+
+  // a dependency from a different robot, or with a different hash, is ignored
+  ActionDependency wrong_robot = dependency;
+  wrong_robot.robot_id = 4;
+  sm.handle(Event::DependencyReceived(wrong_robot), true);
+  ActionDependency wrong_hash = dependency;
+  wrong_hash.event_hash += 1;
+  sm.handle(Event::DependencyReceived(wrong_hash), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Wait::Wait");
+  EXPECT_EQ(test_callback->successes, 0);
+
+  // the matching dependency ends the goal as a success, falling back to idle
+  sm.handle(Event::DependencyReceived(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Idle");
+  EXPECT_EQ(successesAfter(test_callback, 1), 1);
+
+  // a dependency no goal ends on is not an error, and ends nothing
+  sm.handle(Event::DependencyReceived(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Idle");
+  EXPECT_EQ(successesAfter(test_callback, 2), 1);
+}
+
+TEST_F(StateMachineTest, any_goal_ends_on_its_end_event) {
+  // a teach passes through localization states on its way to Branch; the event ends the
+  // whole goal from wherever it is, not just the state in front
+  StateMachine sm(tactic, route_planner, path_planner, callback);
+  const auto test_callback = std::static_pointer_cast<TestCallback>(callback);
+  ActionDependency dependency;
+  dependency.robot_id = 1;
+  dependency.event_hash = 42;
+
+  sm.handle(withEndEvent(Event::StartTeach(), dependency), true);
+  sm.wait();
+  EXPECT_NE(sm.name(), "::Idle");
+
+  sm.handle(Event::DependencyReceived(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Idle");
+  EXPECT_EQ(successesAfter(test_callback, 1), 1);
+}
+
+TEST_F(StateMachineTest, goal_without_end_event_ignores_events) {
+  StateMachine sm(tactic, route_planner, path_planner, callback);
+  ActionDependency dependency;
+  dependency.robot_id = 1;
+  dependency.event_hash = 42;
+
+  sm.handle(Event::StartWait(), true);
+  sm.wait();
+  sm.handle(Event::DependencyReceived(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Wait::Wait");
+}
+
+TEST_F(StateMachineTest, publish_dependency) {
+  StateMachine sm(tactic, route_planner, path_planner, callback);
+  ActionDependency dependency;
+  dependency.robot_id = 7;
+  dependency.event_hash = 123456789012345ull;
+
+  // idle --> publish dependency --> idle, publishing exactly once on the way
+  sm.handle(Event::PublishDependency(dependency), true);
+  sm.wait();
+  EXPECT_EQ(sm.name(), "::Idle");
+  const auto& published =
+      std::static_pointer_cast<TestCallback>(callback)->published_dependencies;
+  ASSERT_EQ(published.size(), 1u);
+  EXPECT_EQ(published.front(), dependency);
 }
 
 int main(int argc, char** argv) {

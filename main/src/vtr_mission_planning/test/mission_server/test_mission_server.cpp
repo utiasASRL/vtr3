@@ -37,6 +37,94 @@ class MissionServerTest : public Test {
   TestStateMachine::Ptr state_machine = nullptr;
 };
 
+/// The goals of the NewGoal (start) events the state machine has been sent so far.
+static std::vector<StateInterface::Ptr> startedGoals(const TestStateMachine::Ptr& sm) {
+  std::vector<StateInterface::Ptr> goals;
+  for (const auto& e : sm->eventsSoFar())
+    if (e->action == Action::NewGoal && e->goal) goals.push_back(e->goal);
+  return goals;
+}
+static size_t forwarded(const TestStateMachine::Ptr& sm, const ActionDependency& dep) {
+  size_t n = 0;
+  for (const auto& e : sm->eventsSoFar())
+    if (e->signal == Signal::DependencyReceived && e->dependency == dep) ++n;
+  return n;
+}
+static ActionDependency dep(uint8_t robot, uint64_t hash) {
+  ActionDependency d;
+  d.robot_id = robot;
+  d.event_hash = hash;
+  return d;
+}
+
+TEST_F(MissionServerTest, goal_whose_end_event_already_happened_is_skipped) {
+  mission_server->start(state_machine);
+  mission_server->dependencyReceived(dep(2, 7));
+  TestGoalHandle repeat(1, GoalTarget::Repeat);
+  repeat.dependency = dep(2, 7);
+  repeat.has_dependency = true;
+  TestGoalHandle teach(2, GoalTarget::Teach);
+  mission_server->addGoal(repeat);
+  mission_server->addGoal(teach);
+  mission_server->beginGoals();
+  std::this_thread::sleep_for(500ms);
+  // the repeat finished without being started; the teach after it started
+  const auto started = startedGoals(state_machine);
+  ASSERT_EQ(started.size(), 1u);
+  EXPECT_FALSE(started[0]->endEvent().has_value());
+  mission_server->cancelGoal(teach);
+}
+
+TEST_F(MissionServerTest, running_goal_gets_its_end_event_only) {
+  mission_server->start(state_machine);
+  TestGoalHandle repeat(1, GoalTarget::Repeat);
+  repeat.dependency = dep(2, 7);
+  repeat.has_dependency = true;
+  mission_server->addGoal(repeat);
+  mission_server->beginGoals();
+  std::this_thread::sleep_for(300ms);
+  const auto started = startedGoals(state_machine);
+  ASSERT_EQ(started.size(), 1u);
+  ASSERT_TRUE(started[0]->endEvent().has_value());
+  EXPECT_EQ(*started[0]->endEvent(), dep(2, 7));
+  // another robot's event isn't the end event: not forwarded
+  mission_server->dependencyReceived(dep(3, 7));
+  EXPECT_EQ(forwarded(state_machine, dep(3, 7)), 0u);
+  // the end event is forwarded, for the state machine to end the goal
+  mission_server->dependencyReceived(dep(2, 7));
+  EXPECT_EQ(forwarded(state_machine, dep(2, 7)), 1u);
+  mission_server->cancelGoal(repeat);
+}
+
+TEST_F(MissionServerTest, wait_ends_on_its_dependency) {
+  mission_server->start(state_machine);
+  TestGoalHandle wait(1, GoalTarget::Wait, 0ms, 0ms, {}, "", dep(4, 9));
+  wait.has_dependency = true;
+  mission_server->addGoal(wait);
+  mission_server->beginGoals();
+  std::this_thread::sleep_for(300ms);
+  const auto started = startedGoals(state_machine);
+  ASSERT_EQ(started.size(), 1u);
+  EXPECT_EQ(started[0]->name(), "::Wait::Wait");
+  ASSERT_TRUE(started[0]->endEvent().has_value());
+  EXPECT_EQ(*started[0]->endEvent(), dep(4, 9));
+  mission_server->cancelGoal(wait);
+}
+
+TEST_F(MissionServerTest, published_event_is_not_an_end_event) {
+  // a publish goal's dependency is the event it raises, not one that ends it
+  mission_server->start(state_machine);
+  mission_server->dependencyReceived(dep(1, 3));
+  TestGoalHandle publish(1, GoalTarget::PublishDependency, 0ms, 0ms, {}, "", dep(1, 3));
+  publish.has_dependency = true;
+  mission_server->addGoal(publish);
+  mission_server->beginGoals();
+  std::this_thread::sleep_for(300ms);
+  const auto started = startedGoals(state_machine);
+  ASSERT_EQ(started.size(), 1u);
+  EXPECT_FALSE(started[0]->endEvent().has_value());
+}
+
 TEST_F(MissionServerTest, constructor_destructor) {}
 
 TEST_F(MissionServerTest, constructor_start_destructor) {
@@ -106,6 +194,36 @@ TEST_F(MissionServerTest, pause) {
   mission_server->setPause(false);
   std::this_thread::sleep_for(2000ms);
   LOG(WARNING) << "Cancel the second goal";
+  mission_server->cancelGoal(gh2);
+}
+
+TEST_F(MissionServerTest, cancel_all_during_goal_allows_new_goals) {
+  mission_server->start(state_machine);
+  const auto new_goals = [&] {
+    int n = 0;
+    for (const auto& e : state_machine->eventsSoFar()) n += e->action == Action::NewGoal;
+    return n;
+  };
+  // start a goal
+  TestGoalHandle gh(1, GoalTarget::Teach);
+  mission_server->addGoal(gh);
+  mission_server->beginGoals();
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(new_goals(), 1);
+
+  // cancel everything (id 0 is the invalid id) while it runs
+  mission_server->cancelGoal(TestGoalHandle(0));
+  EXPECT_FALSE(mission_server->hasGoal(1));
+  const auto events = state_machine->eventsSoFar();
+  ASSERT_FALSE(events.empty());
+  EXPECT_EQ(events.back()->action, Action::Reset);
+
+  // the server must be idle again, so a new goal starts once begun
+  TestGoalHandle gh2(2, GoalTarget::Repeat);
+  mission_server->addGoal(gh2);
+  mission_server->beginGoals();
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(new_goals(), 2);
   mission_server->cancelGoal(gh2);
 }
 

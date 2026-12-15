@@ -4,27 +4,28 @@ import os.path as osp
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch import LaunchDescription
-from launch.conditions import LaunchConfigurationEquals, LaunchConfigurationNotEquals
 from launch_ros.actions import Node
 
 
 def generate_launch_description():
     # config directory
     config_dir = osp.join(os.getenv('VTRSRC'), 'config')
-    # temp directory
-    temp_dir = os.getenv('VTRTEMP')
 
     commonNodeArgs = {
         "package": 'vtr_navigation',
         "namespace": 'vtr',
         "executable": 'vtr_navigation',
         "output": 'screen',
+        # a navigator that dies (uncaught exception, segfault) records why and is restarted
+        # with no graph loaded; the mission console shows the reason and offers to reload
+        "respawn": True,
+        "respawn_delay": 2.0,
         #"prefix": 'xterm -e gdb -ex run --args',
         #"prefix": 'valgrind --tool=callgrind',
     }
 
     return LaunchDescription([
-        DeclareLaunchArgument('data_dir', default_value='', description='directory to store graph, if blank use setup UI'),
+        DeclareLaunchArgument('data_dir', default_value='', description='folder holding the pose graph; if blank, choose one in the mission console'),
         DeclareLaunchArgument('model_dir', default_value="", description='model directory (folder for PyTorch .pt models)'),
         DeclareLaunchArgument('start_new_graph', default_value='false', description='whether to start a new pose graph'),
         DeclareLaunchArgument('use_sim_time', default_value='false', description='use simulated time for playback'),
@@ -44,21 +45,5 @@ def generate_launch_description():
               },
                 PathJoinSubstitution((config_dir, LaunchConfiguration("override_params")))
             ],
-            condition=LaunchConfigurationNotEquals('data_dir', '')
-        ),
-        Node(**commonNodeArgs,
-            parameters=[
-                PathJoinSubstitution((config_dir, LaunchConfiguration("base_params"))),
-                PathJoinSubstitution((temp_dir, "setup_params.yaml")),
-                {
-                    "model_dir": LaunchConfiguration("model_dir"),
-                    "start_new_graph": LaunchConfiguration("start_new_graph"),
-                    "use_sim_time": LaunchConfiguration("use_sim_time"),
-                    "path_planning.type": LaunchConfiguration("planner"),
-                    "path_planning.stationary.type": "stationary",
-                },
-                PathJoinSubstitution((config_dir, LaunchConfiguration("override_params")))
-            ],
-            condition=LaunchConfigurationEquals('data_dir', '')
         ),
     ])

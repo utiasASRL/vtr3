@@ -38,19 +38,6 @@ install(TARGETS
     RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
-# Python Package
-ament_python_install_package(${PROJECT_NAME})
-
-# Python Scripts
-file(
-  GLOB_RECURSE PYTHON_SCRIPTS
-  ${PROJECT_NAME}/*.py
-)
-install(
-  PROGRAMS ${PYTHON_SCRIPTS}
-  DESTINATION lib/${PROJECT_NAME}
-)
-
 # Install launch files.
 install(
   DIRECTORY launch

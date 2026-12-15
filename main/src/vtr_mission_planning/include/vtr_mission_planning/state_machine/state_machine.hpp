@@ -36,6 +36,12 @@ class StateMachineCallback {
  public:
   PTR_TYPEDEFS(StateMachineCallback);
   virtual void stateSuccess() = 0;
+  /**
+   * \brief Announce that an action dependency event has occurred. Called from
+   * the state machine thread with its lock held, so implementations must not
+   * call back into the state machine.
+   */
+  virtual void publishDependency(const ActionDependency&) {}
 };
 
 class StateMachineInterface {

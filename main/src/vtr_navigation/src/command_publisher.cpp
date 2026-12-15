@@ -36,7 +36,13 @@ void CommandPublisher::commandReceived(const Command& command) {
       << command.linear.y << ", " << command.linear.z << ", "
       << command.angular.x << ", " << command.angular.y << ", "
       << command.angular.z << "]";
-  command_pub_->publish(command);
+  command_pub_->publish(hold_ ? Command() : command);
+}
+
+void CommandPublisher::setHold(const bool hold) {
+  if (hold_.exchange(hold) == hold) return;
+  CLOG(INFO, "navigation.command") << (hold ? "Holding the robot: publishing zero commands" : "Releasing the robot");
+  if (hold) command_pub_->publish(Command());
 }
 
 }  // namespace navigation

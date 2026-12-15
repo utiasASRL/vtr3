@@ -39,7 +39,7 @@ enum class Action : int8_t {
   EndGoal,  // User indication that a goal is complete (eg. mapping/repair is
            // done now)
   ForceAddVertex, // Add a vertex at the robot's current pose during a teach
-  ExitPause,    // Exit the pause state and resume previous activity
+  ExitWait,     // Exit the wait state and resume previous activity
 };
 
 std::ostream& operator<<(std::ostream& os, const Action& action);
@@ -54,11 +54,36 @@ enum class Signal : int8_t {
   // [teach::merge]
   AttemptClosure,  // Attempt to link back to the existing map
   ContinueTeach,    // Cannot merge or user has canceled merge, continue teaching
+  // [any goal]
+  DependencyReceived,  // An action dependency event has been received: ends the goal
+                       // whose end event it is, if one is running
 };
 
 std::ostream& operator<<(std::ostream& os, const Signal& signal);
 
 class StateInterface;
+
+/**
+ * \brief Identifies an action dependency: an event (identified by its hash)
+ * raised by a specific robot that another robot may need to wait for.
+ */
+struct ActionDependency {
+  uint8_t robot_id = 0;      // id of the robot that raises the event (<= 16)
+  uint64_t event_hash = 0;   // hash identifying the event
+
+  bool operator==(const ActionDependency& other) const {
+    return robot_id == other.robot_id && event_hash == other.event_hash;
+  }
+  bool operator!=(const ActionDependency& other) const {
+    return !(*this == other);
+  }
+  bool operator<(const ActionDependency& other) const {
+    return robot_id != other.robot_id ? robot_id < other.robot_id
+                                      : event_hash < other.event_hash;
+  }
+};
+
+std::ostream& operator<<(std::ostream& os, const ActionDependency& dep);
 
 struct Event {
   PTR_TYPEDEFS(Event);
@@ -70,8 +95,10 @@ struct Event {
   static Event::Ptr StartMerge(const std::vector<VertexId>& match_window);
   static Event::Ptr StartRepeat(const std::list<VertexId>& waypoints);
   static Event::Ptr StartLocalize(const std::list<VertexId>& search_range);
-  static Event::Ptr StartPause();
+  static Event::Ptr StartWait();
   static Event::Ptr SwitchController(const std::string& new_controller);
+  static Event::Ptr DependencyReceived(const ActionDependency& dependency);
+  static Event::Ptr PublishDependency(const ActionDependency& dependency);
 
   static Event::Ptr Reset();
   static Event::Ptr EndGoal();
@@ -91,6 +118,8 @@ struct Event {
   Action action = Action::Continue;
   std::shared_ptr<StateInterface> goal = nullptr;
   Signal signal = Signal::Continue;
+  /** \brief Payload for Signal::DependencyReceived */
+  ActionDependency dependency;
 };
 
 }  // namespace mission_planning

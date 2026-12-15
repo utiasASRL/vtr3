@@ -50,10 +50,12 @@ class LeaderTracker {
 
   struct Config {
     std::string leader_namespace = "leader";
-    // Options: leader_vel euclidean arclength
+    // Options: leader_vel euclidean arclength independent (like leader_vel, but at the
+    // follower's own scheduled speed instead of the leader's)
     std::string waypoint_selection = "leader_vel";
-    double following_offset = 0.5;  // m
-    double distance_margin = 1.0;   // m
+    double following_offset = 0.5;  // m, target separation (a cost)
+    double min_distance = 0.0;      // m, hard bounds on the separation
+    double max_distance = std::numeric_limits<double>::infinity();
 
     /** \brief Declares the leader parameters, keeping the current values as defaults */
     void loadFromROS(const rclcpp::Node::SharedPtr& node, const std::string& prefix);

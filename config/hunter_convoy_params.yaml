@@ -43,6 +43,7 @@
             racc2: 3.5
       bicycle_mpc_follower:
         type: bicycle_mpc_follower
+        min_distance: 1.2
         waypoint_selection: arclength
         control_period: 100
         speed_scheduler:

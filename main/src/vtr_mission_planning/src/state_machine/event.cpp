@@ -48,8 +48,8 @@ std::ostream& operator<<(std::ostream& os, const Action& action) {
     case Action::ForceAddVertex:
       os << "ForceAddVertex";
       return os;
-    case Action::ExitPause:
-      os << "ExitPause";
+    case Action::ExitWait:
+      os << "ExitWait";
       return os;
   };
 
@@ -68,9 +68,17 @@ std::ostream& operator<<(std::ostream& os, const Signal& signal) {
     case Signal::ContinueTeach:
       os << "ContinueTeach";
       return os;
+    case Signal::DependencyReceived:
+      os << "DependencyReceived";
+      return os;
   }
 
   // GCC seems to complain when this isn't here
+  return os;
+}
+
+std::ostream& operator<<(std::ostream& os, const ActionDependency& dep) {
+  os << "(robot " << int(dep.robot_id) << ", event " << dep.event_hash << ")";
   return os;
 }
 
@@ -103,14 +111,26 @@ Event::Ptr Event::StartLocalize(const std::list<VertexId>& search_range) {
   return std::make_shared<Event>(Action::NewGoal, tmp);
 }
 
-Event::Ptr Event::StartPause() {
-  auto tmp = std::make_shared<pause::Spin>();
+Event::Ptr Event::StartWait() {
+  auto tmp = std::make_shared<wait::Spin>();
   return std::make_shared<Event>(Action::NewGoal, tmp);
 }
 
 Event::Ptr Event::SwitchController(const std::string& new_controller) {
   auto tmp = std::make_shared<ControllerSwitch>();
   tmp->setController(new_controller);
+  return std::make_shared<Event>(Action::NewGoal, tmp);
+}
+
+Event::Ptr Event::DependencyReceived(const ActionDependency& dependency) {
+  auto tmp = std::make_shared<Event>(Signal::DependencyReceived);
+  tmp->dependency = dependency;
+  return tmp;
+}
+
+Event::Ptr Event::PublishDependency(const ActionDependency& dependency) {
+  auto tmp = std::make_shared<mission_planning::PublishDependency>();
+  tmp->setDependency(dependency);
   return std::make_shared<Event>(Action::NewGoal, tmp);
 }
 
@@ -132,9 +152,11 @@ std::string Event::actionName() const {
 
 std::ostream& operator<<(std::ostream& os, const Event& e) {
   if (e.goal)
-    os << "<" << e.action << ": " << *e.goal << ", " << e.signal << ">";
+    os << "<" << e.action << ": " << *e.goal << ", " << e.signal;
   else
-    os << "<" << e.action << ", " << e.signal << ">";
+    os << "<" << e.action << ", " << e.signal;
+  if (e.signal == Signal::DependencyReceived) os << " " << e.dependency;
+  os << ">";
   return os;
 }
 
