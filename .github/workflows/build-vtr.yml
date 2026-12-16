@@ -21,9 +21,14 @@ jobs:
           submodules: recursive
       - name: Pull the Docker image
         run: docker pull utiasasrl/vtr3:latest
+      # The entrypoint sets up a user from USER_ID/GROUP_ID/USER_NAME and expects
+      # the source at /home/$USER_NAME/ASRL/vtr3/src.
       - name: run container
-        run: docker run -td --name vtr3 --privileged -v `pwd`:/root/ASRL/vtr3/src:rw utiasasrl/vtr3:latest
+        run: docker run -td --name vtr3 --privileged -e USER_ID=$(id -u) -e GROUP_ID=$(id -g) -e USER_NAME=asrl
+          -v `pwd`:/home/asrl/ASRL/vtr3/src:rw utiasasrl/vtr3:latest
+      # Run through the entrypoint so the build uses the same user and environment
+      # (VTRSRC, sourced ROS) as an interactive container.
       - name: colcon build
-        run: docker exec -w /root/ASRL/vtr3/src/main vtr3 bash -c "source
-          /opt/ros/humble/setup.sh && npm --prefix src/vtr_gui/vtr_gui/vtr-gui install src/vtr_gui/vtr_gui/vtr-gui
+        run: docker exec vtr3 /usr/local/bin/entrypoint.sh bash -c "cd main
+          && npm --prefix src/vtr_gui/vtr_gui/vtr-gui install src/vtr_gui/vtr_gui/vtr-gui
           && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release"

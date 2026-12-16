@@ -24,7 +24,17 @@ else
 fi
 
 # 3. Ensure the home directory has the correct permissions
-chown -R "$USER_ID:$GROUP_ID" "/home/$USER_NAME"
+# Only fix files with the wrong owner, and only on the container's own
+# filesystem: bind mounts such as $VTRSRC or data folders are neither walked
+# (-xdev) nor chowned (find still lists a mount point itself, so skip any path
+# on a different device than the home directory).
+HOME_DEV=$(stat -c %d "/home/$USER_NAME")
+find "/home/$USER_NAME" -xdev \( ! -user "$USER_ID" -o ! -group "$GROUP_ID" \) -print0 |
+    while IFS= read -r -d '' f; do
+        if [ "$(stat -c %d "$f")" = "$HOME_DEV" ]; then
+            chown -h "$USER_ID:$GROUP_ID" "$f"
+        fi
+    done
 
 export HOME="/home/$USER_NAME"
 export VTRROOT=${HOME}/ASRL/vtr3
