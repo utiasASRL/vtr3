@@ -17,6 +17,8 @@ find_package(tf2_eigen REQUIRED)
 
 find_package(lgmath REQUIRED)
 find_package(casadi REQUIRED)
+# Provides casadi::casadi for older casadi builds that only export `casadi`
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/casadi_compat.cmake")
 
 find_package(vtr_common REQUIRED)
 find_package(vtr_logging REQUIRED)
@@ -74,10 +76,10 @@ add_custom_target(generate_headers ALL
 file(GLOB_RECURSE SRC src/mpc/*.cpp EXCLUDE src/mpc/generated/*)
 add_library(${PROJECT_NAME}_mpc ${SRC})
 target_link_libraries(${PROJECT_NAME}_mpc ${PROJECT_NAME}_base)
-target_link_libraries(${PROJECT_NAME}_mpc casadi)
+target_link_libraries(${PROJECT_NAME}_mpc casadi::casadi)
 ament_target_dependencies(${PROJECT_NAME}_mpc
   rclcpp tf2 tf2_ros tf2_eigen
-  lgmath Python3 casadi
+  lgmath Python3
   vtr_path_planning_msgs vtr_navigation_msgs
 )
 
@@ -87,19 +89,19 @@ set_source_files_properties(${GENERATED_MPC} PROPERTIES COMPILE_FLAGS "-w")
 
 add_library(solve_unicycle_mpc SHARED src/mpc/generated/unicycle_mpc_solver.cpp)
 add_dependencies(solve_unicycle_mpc generate_headers)
-target_link_libraries(solve_unicycle_mpc casadi)
+target_link_libraries(solve_unicycle_mpc casadi::casadi)
 
 add_library(solve_bicycle_mpc SHARED src/mpc/generated/bicycle_mpc_solver.cpp)
 add_dependencies(solve_bicycle_mpc generate_headers)
-target_link_libraries(solve_bicycle_mpc casadi)
+target_link_libraries(solve_bicycle_mpc casadi::casadi)
 
 add_library(solve_unicycle_follower_mpc SHARED src/mpc/generated/unicycle_follower_mpc_solver.cpp)
 add_dependencies(solve_unicycle_follower_mpc generate_headers)
-target_link_libraries(solve_unicycle_follower_mpc casadi)
+target_link_libraries(solve_unicycle_follower_mpc casadi::casadi)
 
 add_library(solve_bicycle_follower_mpc SHARED src/mpc/generated/bicycle_follower_mpc_solver.cpp)
 add_dependencies(solve_bicycle_follower_mpc generate_headers)
-target_link_libraries(solve_bicycle_follower_mpc casadi)
+target_link_libraries(solve_bicycle_follower_mpc casadi::casadi)
 
 find_package(matplotlib_cpp REQUIRED)
 include_directories(SYSTEM ${matplotlib_cpp_SOURCE_DIR})
@@ -159,4 +161,4 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies() # Lint based on linter test_depend in package.xml
 endif()
 
-ament_package()
+ament_package(CONFIG_EXTRAS cmake/casadi_compat.cmake)

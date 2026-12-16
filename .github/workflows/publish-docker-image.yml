@@ -32,3 +32,8 @@ jobs:
         with:
           push: ${{ github.event_name != 'pull_request' }}
           tags: utiasasrl/vtr3:latest
+          # Reuse unchanged layers from the last published build so they keep
+          # the same digest and users only pull the layers that changed.
+          # PR builds read the cache; only pushes to main update it.
+          cache-from: type=registry,ref=utiasasrl/vtr3:buildcache
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=registry,ref=utiasasrl/vtr3:buildcache,mode=max' || '' }}
