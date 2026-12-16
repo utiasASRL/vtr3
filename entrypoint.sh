@@ -9,15 +9,21 @@ USER_NAME=${USER_NAME:-asrl}
 
 echo "Setting up container user: $USER_NAME ($USER_ID:$GROUP_ID)"
 
+# Steps 1 and 2 tolerate another copy of this script creating the same group or
+# user at the same moment (e.g. `docker exec ... entrypoint.sh` right after
+# `docker run -d`): if creation fails but the group/user now exists, carry on.
+
 # 1. Create the group if it doesn't exist
 if ! getent group "$USER_NAME" >/dev/null; then
-    groupadd -g "$GROUP_ID" "$USER_NAME"
+    groupadd -g "$GROUP_ID" "$USER_NAME" || getent group "$USER_NAME" >/dev/null
 fi
 
 # 2. Create the user if they don't exist
 if ! id -u "$USER_NAME" >/dev/null 2>&1; then
     # -m creates the home directory (/home/username) internally
-    useradd -u "$USER_ID" -g "$GROUP_ID" -m -s /bin/bash "$USER_NAME"
+    useradd -u "$USER_ID" -g "$GROUP_ID" -m -s /bin/bash "$USER_NAME" \
+        || id -u "$USER_NAME" >/dev/null 2>&1
+    mkdir -p "/home/$USER_NAME"
 else
     # If the user exists but home directory is missing, create it
     mkdir -p "/home/$USER_NAME"
