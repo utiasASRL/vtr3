@@ -1,0 +1,10 @@
+{
+ "comment": "GNSS position minus lidar registration, east and north in m, relative to the session of 2025-09-24; median of 8 places, from gnss_frame_check.py",
+ "shift": {
+  "red_2025-09-24-10-45": [0.0, 0.0],
+  "red_2025-08-20-10-42": [-1.765, 0.848],
+  "red_2025-11-03-18-30": [-0.281, 0.152],
+  "red_2025-10-14-11-41": [0.323, -0.123],
+  "red_2025-06-26-10-31": [-0.695, 1.368]
+ }
+}

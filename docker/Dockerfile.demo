@@ -1,0 +1,59 @@
+# Radar Teach and Repeat (RT&R) on recorded data, headless and without a GPU.
+#
+# Layered on the published CPU image (all dependencies, no VT&R3 sources). The
+# VT&R3 sources and submodules are cloned from GitHub at a fixed commit, so the
+# submodules of this checkout are not needed. Only the RADAR pipeline is compiled.
+#
+#   docker build -t vtr3-radar-demo -f docker/Dockerfile.demo docker
+#
+# The digest is the cpu-latest of 2026-12-15, with which the demo was tested. To follow
+# the tag instead: --build-arg BASE_IMAGE=utiasasrl/vtr3:cpu-latest
+ARG BASE_IMAGE=utiasasrl/vtr3:cpu-latest@sha256:f4a74d8062f4331c8c6e84d35798582e8d7b9e023be7b4589cf682c0f8d2bee2
+FROM ${BASE_IMAGE}
+
+ARG VTR3_COMMIT=7a00e4a4e0e35893849040ae67fd32bb968f8e99
+ARG NUM_JOBS=2
+
+ENV VTRROOT=/opt/vtr3 \
+    VTRSRC=/opt/vtr3/src \
+    VTRDATA=/opt/vtr3/data \
+    VTRTEMP=/opt/vtr3/temp \
+    VTRMODELS=/opt/vtr3/models \
+    VTR_PIPELINE=RADAR \
+    MAKEFLAGS=-j${NUM_JOBS}
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN mkdir -p "${VTRDATA}" "${VTRTEMP}" "${VTRMODELS}" \
+  && git clone https://github.com/utiasASRL/vtr3.git "${VTRSRC}" \
+  && cd "${VTRSRC}" \
+  && git checkout "${VTR3_COMMIT}" \
+  && git submodule update --init --recursive \
+  && touch main/src/deps/gpusurf/COLCON_IGNORE
+
+# Libraries first, the pipeline and the navigator afterwards (separate layers).
+RUN source /opt/ros/humble/setup.bash && cd "${VTRSRC}/main" \
+  && colcon build --parallel-workers 1 --packages-up-to vtr_tactic \
+       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+RUN source /opt/ros/humble/setup.bash && cd "${VTRSRC}/main" \
+  && colcon build --parallel-workers 1 --packages-up-to vtr_navigation \
+       --packages-skip-build-finished \
+       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+
+# Radar T&R settings of the authors for the FoMo dataset.
+ARG FOMO_WRAPPER_COMMIT=891638141d81937d137e7a6c013ddc4cce7bb40b
+RUN git clone https://github.com/utiasASRL/fomo_rtr_wrapper.git /opt/fomo_rtr_wrapper \
+  && git -C /opt/fomo_rtr_wrapper checkout "${FOMO_WRAPPER_COMMIT}"
+
+COPY demo /opt/demo
+RUN python3 /opt/demo/make_config.py \
+      /opt/fomo_rtr_wrapper/config/cir_warthog_default.yaml \
+      "${VTRSRC}" /opt/vtr3
+RUN useradd --create-home --uid 1000 vtr && mkdir -p /data /output \
+  && chown vtr:vtr /data /output /opt/vtr3/temp
+ENV ROS_LOCALHOST_ONLY=1 \
+    OMP_WAIT_POLICY=passive \
+    HOME=/home/vtr
+USER vtr
+WORKDIR /output
+ENTRYPOINT ["/bin/bash", "/opt/demo/entrypoint.sh"]
+CMD ["/bin/bash", "/opt/demo/run_demo.sh"]
